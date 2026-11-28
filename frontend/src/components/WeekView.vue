@@ -143,6 +143,11 @@ watch(() => props.days[0], scrollToMorning)
 
 .week__scroll {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  /* Resolves a diagonal touch drag as horizontal here, vertical page scroll
+     otherwise, instead of the browser guessing from the gesture's first few
+     pixels of movement. Not verified against a real touch device yet. */
+  touch-action: pan-x;
 }
 
 /* Below ~38px per hour, scroll sideways instead of squeezing the day. */
@@ -159,6 +164,13 @@ watch(() => props.days[0], scrollToMorning)
   border-top: 1px solid var(--color-border);
 }
 
+/*
+ * will-change: transform — a sticky element inside a horizontally-scrolling
+ * container renders jumpy/lagging behind the scroll on iOS Safari otherwise
+ * (it updates sticky offsets on the compositor thread; without its own
+ * layer, this one gets caught up in the row's regular paint instead). Not
+ * verified against a real touch device yet.
+ */
 .week__corner,
 .week__day {
   position: sticky;
@@ -168,6 +180,7 @@ watch(() => props.days[0], scrollToMorning)
   width: 76px;
   background-color: var(--color-surface);
   border-right: 1px solid var(--color-border);
+  will-change: transform;
 }
 
 .week__axis {

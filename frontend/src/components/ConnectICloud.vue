@@ -93,6 +93,7 @@ function submit() {
 
 <style scoped>
 .connect {
+  container-type: inline-size;
   max-width: 600px;
   padding: 24px;
   background-color: var(--color-surface);
@@ -147,7 +148,7 @@ function submit() {
   color: var(--color-text-secondary);
 }
 
-@media (max-width: 420px) {
+@container (max-width: 420px) {
   .connect {
     padding: 16px;
   }
