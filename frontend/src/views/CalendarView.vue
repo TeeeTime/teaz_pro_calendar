@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Icon } from '@teeetime/teaz-pro-ui'
+import { Icon, SegmentedControl, type SegmentedOption } from '@teeetime/teaz-pro-ui'
 import ConnectICloud from '@/components/ConnectICloud.vue'
 import DayView from '@/components/DayView.vue'
 import EventDetails from '@/components/EventDetails.vue'
@@ -26,15 +26,15 @@ import type { AccountStatus, CalendarEvent, EventList, ViewMode } from '@/types'
 const REFRESH_MS = 2 * 60_000
 // While the backend syncs, ask again this soon for its result.
 const FOLLOW_UP_MS = 4_000
-const MODES: { mode: ViewMode; label: string }[] = [
-  { mode: 'day', label: 'Day' },
-  { mode: 'week', label: 'Week' },
-  { mode: 'month', label: 'Month' },
+const MODES: SegmentedOption<ViewMode>[] = [
+  { value: 'day', label: 'Day' },
+  { value: 'week', label: 'Week' },
+  { value: 'month', label: 'Month' },
 ]
 
 // View and day live in the URL (?view=week&date=2026-10-23), so a reload or link keeps them.
 const params = new URLSearchParams(window.location.search)
-const mode = ref<ViewMode>(MODES.some((m) => m.mode === params.get('view')) ? (params.get('view') as ViewMode) : 'week')
+const mode = ref<ViewMode>(MODES.some((m) => m.value === params.get('view')) ? (params.get('view') as ViewMode) : 'week')
 const anchor = ref(/^\d{4}-\d{2}-\d{2}$/.test(params.get('date') ?? '') ? params.get('date')! : today())
 
 const status = ref<AccountStatus | null>(null)
@@ -231,40 +231,28 @@ onBeforeUnmount(() => {
 
       <header class="calendar__toolbar">
         <div class="calendar__nav">
-          <button type="button" class="button" :disabled="showsToday && anchor === currentDay" @click="anchor = currentDay">
+          <button type="button" class="btn" :disabled="showsToday && anchor === currentDay" @click="anchor = currentDay">
             Today
           </button>
-          <button type="button" class="button button--icon" :aria-label="`Previous ${mode}`" @click="move(-1)">
-            <Icon name="chevron-left" class="button__icon" />
+          <button type="button" class="btn btn--icon" :aria-label="`Previous ${mode}`" @click="move(-1)">
+            <Icon name="chevron-left" />
           </button>
-          <button type="button" class="button button--icon" :aria-label="`Next ${mode}`" @click="move(1)">
-            <Icon name="chevron-right" class="button__icon" />
+          <button type="button" class="btn btn--icon" :aria-label="`Next ${mode}`" @click="move(1)">
+            <Icon name="chevron-right" />
           </button>
         </div>
         <h1 class="calendar__title" aria-live="polite">{{ title }}</h1>
         <div class="calendar__tools">
-          <div class="segmented" role="group" aria-label="View">
-            <button
-              v-for="option in MODES"
-              :key="option.mode"
-              type="button"
-              class="segmented__option"
-              :class="{ 'segmented__option--active': mode === option.mode }"
-              :aria-pressed="mode === option.mode"
-              @click="mode = option.mode"
-            >
-              {{ option.label }}
-            </button>
-          </div>
+          <SegmentedControl v-model="mode" label="View" :options="MODES" />
           <button
             type="button"
-            class="button button--icon"
+            class="btn btn--icon"
             aria-label="Refresh from iCloud"
             title="Refresh from iCloud"
             :disabled="busy || status.passwordRejected"
             @click="syncNow"
           >
-            <Icon name="refresh" class="button__icon" :class="{ 'button__icon--spinning': busy || list?.syncing }" />
+            <Icon name="refresh" :class="{ 'icon--spin': busy || list?.syncing }" />
           </button>
         </div>
       </header>
@@ -323,18 +311,18 @@ onBeforeUnmount(() => {
           </span>
           <template v-if="confirmingDisconnect">
             <span class="calendar__status">Deletes the stored password and synced events here.</span>
-            <button type="button" class="button" :disabled="busy" @click="disconnect">
-              <Icon name="unlink" class="button__icon" />
+            <button type="button" class="btn" :disabled="busy" @click="disconnect">
+              <Icon name="unlink" />
               Disconnect
             </button>
-            <button type="button" class="button" :disabled="busy" @click="confirmingDisconnect = false">Cancel</button>
+            <button type="button" class="btn" :disabled="busy" @click="confirmingDisconnect = false">Cancel</button>
           </template>
           <template v-else>
-            <button v-if="status.passwordRejected && renewLater" type="button" class="button" @click="renewLater = false">
+            <button v-if="status.passwordRejected && renewLater" type="button" class="btn" @click="renewLater = false">
               Enter new password
             </button>
-            <button type="button" class="button" :disabled="busy" @click="confirmingDisconnect = true">
-              <Icon name="unlink" class="button__icon" />
+            <button type="button" class="btn" :disabled="busy" @click="confirmingDisconnect = true">
+              <Icon name="unlink" />
               Disconnect iCloud
             </button>
           </template>
@@ -397,40 +385,6 @@ onBeforeUnmount(() => {
   }
 }
 
-.segmented {
-  display: inline-flex;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-}
-
-.segmented__option {
-  padding: 7px 12px;
-  font: inherit;
-  font-size: 0.85rem;
-  color: var(--color-text-secondary);
-  background-color: var(--color-surface);
-  border: none;
-  cursor: pointer;
-}
-
-.segmented__option + .segmented__option {
-  border-left: 1px solid var(--color-border);
-}
-
-.segmented__option:hover {
-  background-color: var(--color-surface-hover);
-}
-
-.segmented__option:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: -2px;
-}
-
-.segmented__option--active {
-  font-weight: 600;
-  color: var(--color-text-primary);
-  background-color: var(--color-surface-active);
-}
 
 .calendar__sync-error {
   margin: 16px 0 0;

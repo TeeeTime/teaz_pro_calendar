@@ -53,11 +53,11 @@ function submit() {
     </p>
 
     <form class="connect__form" @submit.prevent="submit">
-      <label class="field">
+      <label>
         <span class="label">Apple ID</span>
         <input
           v-model="appleId"
-          class="input"
+          class="field"
           type="email"
           autocomplete="username"
           required
@@ -65,11 +65,11 @@ function submit() {
           placeholder="name@icloud.com"
         />
       </label>
-      <label class="field">
+      <label>
         <span class="label">App-specific password</span>
         <input
           v-model="password"
-          class="input"
+          class="field"
           type="password"
           autocomplete="off"
           required
@@ -77,10 +77,10 @@ function submit() {
         />
       </label>
       <div class="connect__actions">
-        <button type="submit" class="button button--primary" :disabled="busy || !appleId.trim() || !password.trim()">
+        <button type="submit" class="btn btn--primary" :disabled="busy || !appleId.trim() || !password.trim()">
           {{ busy ? 'Checking with Apple…' : renewFor ? 'Save password' : 'Connect' }}
         </button>
-        <button v-if="renewFor" type="button" class="button" :disabled="busy" @click="emit('cancel')">Later</button>
+        <button v-if="renewFor" type="button" class="btn" :disabled="busy" @click="emit('cancel')">Later</button>
       </div>
     </form>
 

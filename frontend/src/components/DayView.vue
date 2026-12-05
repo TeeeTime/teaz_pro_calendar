@@ -61,7 +61,7 @@ watch(() => props.day, scrollToStart)
 <template>
   <section class="day">
     <div class="day__all-day">
-      <span class="day__gutter label">All day</span>
+      <span class="day__gutter section-label">All day</span>
       <div class="day__all-day-list">
         <button
           v-for="event in allDay"

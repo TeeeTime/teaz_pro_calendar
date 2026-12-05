@@ -40,7 +40,7 @@ function onClick(e: MouseEvent) {
       <p class="details__line">{{ timeRange(event) }}</p>
       <p v-if="event.location" class="details__line">{{ event.location }}</p>
       <form method="dialog" class="details__actions">
-        <button type="submit" class="button">Close</button>
+        <button type="submit" class="btn">Close</button>
       </form>
     </div>
   </dialog>
