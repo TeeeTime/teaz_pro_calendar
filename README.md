@@ -1,7 +1,7 @@
 # teaz_pro_calendar
 Teaz Calendar, at `https://calendar.teaz.pro`: every user connects their
-Apple (iCloud) calendar, sees their events by day, week and month, and adds
-and changes events, here or from other Teaz apps.
+Apple (iCloud) calendar, sees their events by day, week and month, and adds,
+changes and deletes events, here or from other Teaz apps.
 
 Monorepo: `frontend/` (Vue 3 + TypeScript) and `backend/` (Spring Boot, `pro.teaz:calendar`).
 
@@ -26,7 +26,7 @@ Apple ID password changes.
 | Sync | `sync/CalendarSync.java` | Per calendar a `sync-collection` REPORT with the stored sync token (only changes), then `calendar-multiget` for new/changed resources (by ETag). No token yet, or Apple no longer knows it: the whole calendar is compared and what's gone is deleted. Background sync every 15 minutes (`calendar.sync-interval`); reading events with a copy older than 2 minutes (`stale-after`) starts one in the background and answers from the copy right away; "Refresh" at most every 30 seconds (`refresh-cooldown`). One sync per account at a time; after 429/5xx the next automatic one waits longer each time (2, 4, ... up to 120 minutes). Apple has no push. |
 | Rejected password | `CalendarSync` | Apple answers `401`: the account stops syncing (`passwordRejected`), its events stay, the UI asks for a new password. |
 | Events | `sync/Occurrences.java`, ical4j | Each `.ics` is stored as fetched (`calendar_object`) and expanded into occurrences (`event`): `RRULE`/`RDATE` minus `EXDATE`, occurrences changed on their own (`RECURRENCE-ID`) replace the regular ones, cancelled ones are left out. Recurring events are expanded two years back and ahead of today (`expand-past`/`-future`), moved along once a day. |
-| Writing | `sync/EventWrites.java`, `sync/Ics.java` | Adding and changing events: a CalDAV `PUT` to iCloud first, `If-None-Match: *` for a new one, `If-Match` with the stored ETag for a change, so nothing changed in iCloud in the meantime is overwritten (`412`: the copy is synced and the caller gets `409`). Then straight into the copy, so it shows up right away. A change edits the stored `.ics` line by line and only replaces title, location, notes and times (plus `DTSTAMP`, `LAST-MODIFIED`, `SEQUENCE`); alarms, URL and Apple's own properties stay. Times are written in UTC, all-day events as dates. Only **single events** can be changed: not recurring ones and not invitations (`ORGANIZER`/`ATTENDEE`; a change would notify attendees or be overwritten by the organizer), and not in calendars shared read-only (`current-user-privilege-set`). Moving an event to another calendar isn't supported. |
+| Writing | `sync/EventWrites.java`, `sync/Ics.java` | Adding, changing and deleting events: a CalDAV `PUT` (or `DELETE`) to iCloud first, `If-None-Match: *` for a new one, `If-Match` with the stored ETag for a change, so nothing changed in iCloud in the meantime is overwritten (`412`: the copy is synced and the caller gets `409`). Then straight into the copy, so it shows up right away. A change edits the stored `.ics` line by line and only replaces title, location, notes and times (plus `DTSTAMP`, `LAST-MODIFIED`, `SEQUENCE`); alarms, URL and Apple's own properties stay. Times are written in UTC, all-day events as dates. Only **single events** can be changed: not recurring ones and not invitations (`ORGANIZER`/`ATTENDEE`; a change would notify attendees or be overwritten by the organizer), and not in calendars shared read-only (`current-user-privilege-set`). Moving an event to another calendar isn't supported. **Other Teaz apps** may only change and delete the events they added themselves: the asking app is the Keycloak client in the token (`azp`); Calendar's own client (`calendar.client-id`) is the user, who may change all their events. An event added by another app carries `X-TEAZ-APP:<client>` in its `.ics`; events without it (made here or on Apple devices) are the user's own and protected from apps (`403`). |
 | Time zone | everywhere | API times are in `Europe/Berlin` (`calendar.timezone`), like the other Teaz apps; all-day events and floating times are taken there too. |
 
 The frontend and anything else only ever read the copy in the database, never
@@ -66,8 +66,9 @@ moving the start moves the end with it. View and day are in the URL
 | `GET /api/events/today` | The same for today in Berlin, plus `date` (`"2026-10-23"`). The API for other apps: Portal's Calendar tile. |
 | `GET /api/entries/status` | Whether events can be added now: `connected`, `canWrite`, `reason` (`not-connected`, `password-rejected`, `no-writable-calendar`, or null) and `calendars` with `writable`. |
 | `POST /api/entries` | Adds an event, `201` with the entry. Body below; `calendarId` optional (the first writable calendar). |
-| `GET /api/entries/{uid}` | One single event by its iCalendar UID, with `notes` and `editable`. `404` if the user has none; `422` for a recurring one. |
-| `PUT /api/entries/{uid}` | Changes it: title, location, notes and times are replaced (a missing location or notes removes it). `422` if it can't be changed (recurring, invitation, read-only calendar, another `calendarId`), `409` if it was changed in iCloud in the meantime (the copy is synced by then: read it again, then retry). |
+| `GET /api/entries/{uid}` | One single event by its iCalendar UID, with `notes`, `editable` (whether the asking app may change and delete it) and `addedBy` (the app that added it, or null for the user's own). `404` if the user has none; `422` for a recurring one. |
+| `DELETE /api/entries/{uid}` | Deletes it, `204`. Same rules as a change: `403`, `422`, `409` as there; `404` if it's gone already. |
+| `PUT /api/entries/{uid}` | Changes it: title, location, notes and times are replaced (a missing location or notes removes it). `422` if it can't be changed (recurring, invitation, read-only calendar, another `calendarId`), `403` if another app asks and didn't add it, `409` if it was changed in iCloud in the meantime (the copy is synced by then: read it again, then retry). |
 
 ```json
 {
@@ -106,7 +107,8 @@ at most 5000. The answer:
 ```json
 { "uid": "2F1C0A6E-6C1B-4C55-9D0B-3E0E6A1F2B7C", "calendarId": 1, "title": "Exam: Lineare Algebra",
   "location": "H1", "notes": "Bring the student ID", "allDay": false,
-  "start": "2027-02-10T09:00:00+01:00", "end": "2027-02-10T11:00:00+01:00", "editable": true }
+  "start": "2027-02-10T09:00:00+01:00", "end": "2027-02-10T11:00:00+01:00", "editable": true,
+  "addedBy": "study" }
 ```
 
 ### For other Teaz apps
@@ -115,8 +117,15 @@ An app that wants to put something into the user's calendar (an exam from
 Study, a deadline): ask `GET /api/entries/status` first and only offer it with
 `canWrite: true` (otherwise `reason` says why: point the user to Calendar to
 connect iCloud or enter a new password). Then `POST /api/entries` and keep the
-returned `uid` to change the event later with `PUT /api/entries/{uid}`. The UID
-stays the same in iCloud and on every device, also after reconnecting.
+returned `uid` to change the event later with `PUT /api/entries/{uid}` or
+delete it with `DELETE /api/entries/{uid}`. The UID stays the same in iCloud
+and on every device, also after reconnecting.
+
+An app can only change and delete the events **it added itself** (`403`
+otherwise): the user's own events and those of other apps are read-only to it.
+Which app asks is taken from the access token (Keycloak's `azp`, the app's own
+client), so each app has to call with the token of its own client. The user
+can still change and delete an app's events in Calendar.
 
 `/api/events/today` and `/api/entries/**` (only those) are usable
 cross-origin, with the caller's Keycloak access token (any Teaz app's token

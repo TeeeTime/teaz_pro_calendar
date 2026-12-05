@@ -35,9 +35,9 @@ class SecurityConfigTests {
 	}
 
 	@Test
-	void otherAppsMayAddAndChangeEventsCrossOrigin() throws Exception {
+	void otherAppsMayAddChangeAndDeleteEventsCrossOrigin() throws Exception {
 		for (String[] call : new String[][] {{"/api/entries/status", "GET"}, {"/api/entries", "POST"},
-				{"/api/entries/ABC-123", "PUT"}}) {
+				{"/api/entries/ABC-123", "PUT"}, {"/api/entries/ABC-123", "DELETE"}}) {
 			mvc.perform(options(call[0])
 					.header("Origin", "https://portal.teaz.pro")
 					.header("Access-Control-Request-Method", call[1])

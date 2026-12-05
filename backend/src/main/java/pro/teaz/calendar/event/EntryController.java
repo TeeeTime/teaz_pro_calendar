@@ -9,6 +9,7 @@ import java.time.format.DateTimeParseException;
 import java.util.List;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -25,8 +26,9 @@ import pro.teaz.calendar.sync.EventWrites;
 import pro.teaz.calendar.sync.Ics;
 
 /**
- * Adding and changing events in the user's iCloud calendar, for this app and
- * for other Teaz apps (cross-origin from {@code calendar.cors.allowed-origins}).
+ * Adding, changing and deleting events in the user's iCloud calendar, for this
+ * app and for other Teaz apps (cross-origin from {@code calendar.cors.allowed-origins}).
+ * Other apps may only change and delete the events they added themselves.
  * See the README's API section.
  */
 @RestController
@@ -59,9 +61,14 @@ class EntryController {
 			String end) {
 	}
 
-	/** An event; times formatted like in {@link EventController.Event}. */
+	/**
+	 * An event; times formatted like in {@link EventController.Event}.
+	 *
+	 * @param editable whether the asking app may change and delete it
+	 * @param addedBy  the Teaz app that added it (its Keycloak client id); null for the user's own events
+	 */
 	record Entry(String uid, long calendarId, String title, String location, String notes, boolean allDay, String start,
-			String end, boolean editable) {
+			String end, boolean editable, String addedBy) {
 	}
 
 	private final EventWrites writes;
@@ -86,19 +93,25 @@ class EntryController {
 
 	@GetMapping("/{uid}")
 	Entry get(@PathVariable String uid) {
-		return json(writes.find(currentUser.id(), uid));
+		return json(writes.find(currentUser.id(), currentUser.app(), uid));
 	}
 
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
 	Entry create(@RequestBody Input input) {
-		return json(writes.create(currentUser.id(), input.calendarId(), draft(input)));
+		return json(writes.create(currentUser.id(), currentUser.app(), input.calendarId(), draft(input)));
 	}
 
 	/** Replaces title, location, notes and times (a missing location or notes removes it). */
 	@PutMapping("/{uid}")
 	Entry update(@PathVariable String uid, @RequestBody Input input) {
-		return json(writes.update(currentUser.id(), uid, input.calendarId(), draft(input)));
+		return json(writes.update(currentUser.id(), currentUser.app(), uid, input.calendarId(), draft(input)));
+	}
+
+	@DeleteMapping("/{uid}")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	void delete(@PathVariable String uid) {
+		writes.delete(currentUser.id(), currentUser.app(), uid);
 	}
 
 	private Ics.Draft draft(Input input) {
@@ -157,7 +170,7 @@ class EntryController {
 		ZoneId zone = properties.timezone();
 		return new Entry(entry.uid(), entry.calendarId(), entry.title(), entry.location(), entry.notes(),
 				entry.allDay(), EventController.format(entry.start(), entry.allDay(), zone),
-				EventController.format(entry.end(), entry.allDay(), zone), entry.editable());
+				EventController.format(entry.end(), entry.allDay(), zone), entry.editable(), entry.addedBy());
 	}
 
 	private static ResponseStatusException badRequest(String detail) {

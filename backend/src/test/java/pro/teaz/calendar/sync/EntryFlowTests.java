@@ -2,6 +2,7 @@ package pro.teaz.calendar.sync;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -102,8 +103,14 @@ class EntryFlowTests {
 				"DTEND;VALUE=DATE:20261024"));
 	}
 
+	/** The user in Calendar itself (its own Keycloak client). */
 	private static JwtRequestPostProcessor user(String id) {
-		return jwt().jwt(token -> token.subject(id));
+		return app(id, "calendar");
+	}
+
+	/** Another Teaz app acting for the user. */
+	private static JwtRequestPostProcessor app(String id, String client) {
+		return jwt().jwt(token -> token.subject(id).claim("azp", client));
 	}
 
 	private JsonNode body(ResultActions result) throws Exception {
@@ -123,7 +130,12 @@ class EntryFlowTests {
 
 	private ResultActions send(MockHttpServletRequestBuilder request, String userId, Map<String, Object> body)
 			throws Exception {
-		return mvc.perform(request.with(user(userId)).contentType(MediaType.APPLICATION_JSON)
+		return send(request, user(userId), body);
+	}
+
+	private ResultActions send(MockHttpServletRequestBuilder request, JwtRequestPostProcessor caller,
+			Map<String, Object> body) throws Exception {
+		return mvc.perform(request.with(caller).contentType(MediaType.APPLICATION_JSON)
 				.content(json.writeValueAsString(body)));
 	}
 
@@ -339,5 +351,90 @@ class EntryFlowTests {
 		elsewhere.put("calendarId", 999_999);
 		send(post("/api/entries"), "a", elsewhere).andExpect(status().isNotFound());
 		assertThat(icloud.work()).hasSize(3);
+	}
+
+	@Test
+	void deletingAnEventRemovesItFromICloudAndTheCopy() throws Exception {
+		connect("a");
+		mvc.perform(delete("/api/entries/dentist").with(user("a"))).andExpect(status().isNoContent());
+		assertThat(icloud.ics("dentist")).isNull();
+		assertThat(shown("Dentist")).isNull();
+		mvc.perform(get("/api/entries/dentist").with(user("a"))).andExpect(status().isNotFound());
+		// The next sync doesn't bring it back.
+		clock.advance(Duration.ofMinutes(1));
+		mvc.perform(post("/api/account/sync").with(user("a"))).andExpect(status().isOk());
+		assertThat(shown("Dentist")).isNull();
+		mvc.perform(delete("/api/entries/dentist").with(user("a"))).andExpect(status().isNotFound());
+	}
+
+	@Test
+	void anEventChangedInICloudInTheMeantimeIsNotDeleted() throws Exception {
+		connect("a");
+		icloud.put("dentist", event("dentist", "Dentist (moved by phone)",
+				"DTSTART;TZID=Europe/Berlin:20261020T100000", "DTEND;TZID=Europe/Berlin:20261020T103000"));
+		mvc.perform(delete("/api/entries/dentist").with(user("a"))).andExpect(status().isConflict());
+		assertThat(icloud.ics("dentist")).contains("Dentist (moved by phone)");
+		assertThat(shown("Dentist (moved by phone)")).isNotNull();
+		mvc.perform(delete("/api/entries/dentist").with(user("a"))).andExpect(status().isNoContent());
+		assertThat(icloud.ics("dentist")).isNull();
+	}
+
+	@Test
+	void recurringEventsInvitationsAndReadOnlyCalendarsAreNotDeleted() throws Exception {
+		connect("a");
+		for (String uid : List.of("standup", "invite", "holiday")) {
+			mvc.perform(delete("/api/entries/" + uid).with(user("a"))).andExpect(status().is(422));
+		}
+		assertThat(icloud.work()).hasSize(3);
+		assertThat(shown("Holiday")).isNotNull();
+	}
+
+	@Test
+	void anEventWithoutAnEtagYetIsSyncedBeforeItIsDeleted() throws Exception {
+		connect("a");
+		icloud.sendEtagOnPut(false);
+		String uid = body(send(post("/api/entries"), "a", lunch()).andExpect(status().isCreated())).path("uid").asString();
+		mvc.perform(delete("/api/entries/" + uid).with(user("a"))).andExpect(status().isNoContent());
+		assertThat(icloud.ics(FakeICloud.WORK + uid + ".ics")).isNull();
+		assertThat(shown("Lunch, with Sam; outside")).isNull();
+	}
+
+	@Test
+	void otherAppsOnlyChangeAndDeleteTheEventsTheyAdded() throws Exception {
+		connect("a");
+		JwtRequestPostProcessor portal = app("a", "portal");
+		JsonNode created = body(send(post("/api/entries"), portal, lunch()).andExpect(status().isCreated()));
+		String uid = created.path("uid").asString();
+		assertThat(created.path("addedBy").asString()).isEqualTo("portal");
+		assertThat(created.path("editable").asBoolean()).isTrue();
+		assertThat(icloud.ics(FakeICloud.WORK + uid + ".ics")).contains("X-TEAZ-APP:portal");
+
+		// The user's own events: readable, but protected.
+		JsonNode dentist = body(mvc.perform(get("/api/entries/dentist").with(portal)).andExpect(status().isOk()));
+		assertThat(dentist.path("editable").asBoolean()).isFalse();
+		assertThat(dentist.path("addedBy").isNull()).isTrue();
+		Map<String, Object> change = Map.of("title", "x", "start", "2026-10-22T10:00", "end", "2026-10-22T11:00");
+		send(put("/api/entries/dentist"), portal, change).andExpect(status().isForbidden());
+		mvc.perform(delete("/api/entries/dentist").with(portal)).andExpect(status().isForbidden());
+		assertThat(icloud.ics("dentist")).contains("SUMMARY:Dentist");
+
+		// Another app's events are protected the same way, also from a token without a client.
+		JwtRequestPostProcessor shopping = app("a", "shopping");
+		JwtRequestPostProcessor anonymous = jwt().jwt(token -> token.subject("a"));
+		assertThat(body(mvc.perform(get("/api/entries/" + uid).with(shopping))).path("editable").asBoolean()).isFalse();
+		send(put("/api/entries/" + uid), shopping, change).andExpect(status().isForbidden());
+		mvc.perform(delete("/api/entries/" + uid).with(shopping)).andExpect(status().isForbidden());
+		mvc.perform(delete("/api/entries/dentist").with(anonymous)).andExpect(status().isForbidden());
+
+		// The app changes its own event; it stays the app's.
+		send(put("/api/entries/" + uid), portal, change).andExpect(status().isOk());
+		assertThat(icloud.ics(FakeICloud.WORK + uid + ".ics")).contains("SUMMARY:x", "X-TEAZ-APP:portal");
+		// The user may change it too, in Calendar.
+		JsonNode asUser = read("/api/entries/" + uid, "a");
+		assertThat(asUser.path("editable").asBoolean()).isTrue();
+		assertThat(asUser.path("addedBy").asString()).isEqualTo("portal");
+
+		mvc.perform(delete("/api/entries/" + uid).with(portal)).andExpect(status().isNoContent());
+		assertThat(icloud.ics(FakeICloud.WORK + uid + ".ics")).isNull();
 	}
 }

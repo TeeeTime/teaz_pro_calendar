@@ -32,6 +32,11 @@ import pro.teaz.calendar.sync.CalendarStore.StoredObject;
  * <p>Only single events can be changed: not recurring ones and not
  * invitations (see {@link Ics#editable}). Events are identified by their
  * iCalendar UID, which stays the same in iCloud and on every device.
+ *
+ * <p>Every method takes the asking {@code app} (see CurrentUser#app): null is
+ * the user in Calendar, who may change and delete all their events. Another
+ * Teaz app may only change and delete the events it added itself (marked with
+ * {@link Ics#APP}); the user's own events are protected from it.
  */
 @Service
 public class EventWrites {
@@ -40,7 +45,7 @@ public class EventWrites {
 
 	/** An event as Teaz reads and writes it. All-day: start and end are midnights, end exclusive. */
 	public record Entry(String uid, long calendarId, String title, String location, String notes, boolean allDay,
-			Instant start, Instant end, boolean editable) {
+			Instant start, Instant end, boolean editable, String addedBy) {
 	}
 
 	/** Why nothing can be written right now; null in {@link Access} when it can. */
@@ -57,6 +62,7 @@ public class EventWrites {
 	}
 
 	static final String NOT_EDITABLE = "Recurring events and invitations can only be changed in Apple Calendar.";
+	static final String NOT_OWN = "This event wasn't added by this app, so only its owner can change or delete it.";
 
 	private final CalDav caldav;
 	private final Accounts accounts;
@@ -85,16 +91,21 @@ public class EventWrites {
 		return new Access(null, calendars);
 	}
 
-	/** A single event by UID; 404 if the user has none, 422 for a recurring one. */
-	public Entry find(String userId, String uid) {
+	/**
+	 * A single event by UID; 404 if the user has none, 422 for a recurring one.
+	 * {@code editable}: whether this app may change it.
+	 */
+	public Entry find(String userId, String app, String uid) {
 		StoredObject object = store.objectByUid(userId, uid).orElseThrow(EventWrites::notFound);
-		return entry(uid, object.calendarId(), object.ics(), object.editable() && object.calendarWritable());
+		return entry(uid, object.calendarId(), object.ics(),
+				object.editable() && object.calendarWritable() && owns(app, object.ics()));
 	}
 
 	/**
 	 * Adds an event to the calendar, or to the first writable one with {@code calendarId} null.
+	 * Added by an app, it's marked as that app's.
 	 */
-	public Entry create(String userId, Long calendarId, Ics.Draft draft) {
+	public Entry create(String userId, String app, Long calendarId, Ics.Draft draft) {
 		Account account = writableAccount(userId);
 		List<StoredCalendar> calendars = store.calendars(userId);
 		StoredCalendar calendar = calendarId == null
@@ -109,7 +120,7 @@ public class EventWrites {
 		String path = URI.create(calendar.url()).getRawPath();
 		String href = (path.endsWith("/") ? path : path + "/") + uid + ".ics";
 		Instant now = clock.instant();
-		String ics = Ics.create(uid, draft, now, properties.timezone());
+		String ics = Ics.create(uid, draft, app, now, properties.timezone());
 		write(account, calendar.id(), calendar.url(), href, ics, null, now);
 		return entry(uid, calendar.id(), ics, true);
 	}
@@ -118,13 +129,9 @@ public class EventWrites {
 	 * Replaces title, location, notes and times of a single event; whatever else
 	 * it has (alarms, URL, ...) stays. Moving it to another calendar isn't supported.
 	 */
-	public Entry update(String userId, String uid, Long calendarId, Ics.Draft draft) {
+	public Entry update(String userId, String app, String uid, Long calendarId, Ics.Draft draft) {
 		Account account = writableAccount(userId);
-		StoredObject object = store.objectByUid(userId, uid).orElseThrow(EventWrites::notFound);
-		if (!object.editable()) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, NOT_EDITABLE);
-		if (!object.calendarWritable()) {
-			throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This calendar is read-only.");
-		}
+		StoredObject object = changeable(userId, app, uid);
 		if (calendarId != null && calendarId != object.calendarId()) {
 			throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT,
 					"Moving an event to another calendar isn't supported.");
@@ -135,6 +142,45 @@ public class EventWrites {
 				properties.timezone());
 		write(account, object.calendarId(), object.calendarUrl(), object.href(), ics, object.etag(), now);
 		return entry(uid, object.calendarId(), ics, true);
+	}
+
+	/** Deletes a single event, in iCloud and in the copy. */
+	public void delete(String userId, String app, String uid) {
+		Account account = writableAccount(userId);
+		StoredObject object = changeable(userId, app, uid);
+		try {
+			caldav.delete(sync.credentials(account), object.calendarUrl(), object.href(), object.etag());
+		} catch (CalDavException e) {
+			throw failed(userId, e);
+		}
+		store.deleteObject(object.calendarId(), object.href());
+	}
+
+	/**
+	 * The event, if this app may change or delete it. Without an ETag (iCloud
+	 * didn't send one when it was written) it's synced first, as nothing can be
+	 * changed safely without knowing the version.
+	 */
+	private StoredObject changeable(String userId, String app, String uid) {
+		StoredObject object = store.objectByUid(userId, uid).orElseThrow(EventWrites::notFound);
+		if (object.etag() == null) {
+			syncQuietly(userId);
+			object = store.objectByUid(userId, uid).orElseThrow(EventWrites::notFound);
+		}
+		if (!owns(app, object.ics())) throw new ResponseStatusException(HttpStatus.FORBIDDEN, NOT_OWN);
+		if (!object.editable()) throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, NOT_EDITABLE);
+		if (!object.calendarWritable()) {
+			throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "This calendar is read-only.");
+		}
+		if (object.etag() == null) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT, "This event isn't synced yet; please try again.");
+		}
+		return object;
+	}
+
+	/** The user owns every event; an app only those it added. */
+	private static boolean owns(String app, String ics) {
+		return app == null || app.equals(Ics.text(ics, Ics.APP));
 	}
 
 	private Account writableAccount(String userId) {
@@ -151,19 +197,35 @@ public class EventWrites {
 		String newEtag;
 		try {
 			newEtag = caldav.put(sync.credentials(account), calendarUrl, href, ics, etag);
-		} catch (CalDavException.Unauthorized e) {
-			accounts.markFailed(userId, CalendarSync.PASSWORD_REJECTED, true);
-			throw new ResponseStatusException(HttpStatus.CONFLICT, CalendarSync.PASSWORD_REJECTED);
-		} catch (CalDavException.Conflict e) {
-			try {
-				sync.sync(userId);
-			} catch (CalDavException syncFailed) {
-				log.info("Sync after a write conflict for {} failed: {}", userId, syncFailed.getMessage());
-			}
-			throw new ResponseStatusException(HttpStatus.CONFLICT,
-					"This event was changed in iCloud in the meantime. It's up to date now; please try again.");
+		} catch (CalDavException e) {
+			throw failed(userId, e);
 		}
 		store.saveObject(userId, calendarId, new CalDav.Resource(href, newEtag, ics), sync.parse(ics, href), now);
+	}
+
+	/**
+	 * A rejected password and a conflict become a 409; a conflict syncs first,
+	 * so trying again works on the current version. Anything else is rethrown.
+	 */
+	private RuntimeException failed(String userId, CalDavException e) {
+		if (e instanceof CalDavException.Unauthorized) {
+			accounts.markFailed(userId, CalendarSync.PASSWORD_REJECTED, true);
+			return new ResponseStatusException(HttpStatus.CONFLICT, CalendarSync.PASSWORD_REJECTED);
+		}
+		if (e instanceof CalDavException.Conflict) {
+			syncQuietly(userId);
+			return new ResponseStatusException(HttpStatus.CONFLICT,
+					"This event was changed in iCloud in the meantime. It's up to date now; please try again.");
+		}
+		return e;
+	}
+
+	private void syncQuietly(String userId) {
+		try {
+			sync.sync(userId);
+		} catch (CalDavException e) {
+			log.info("Sync before or after a write for {} failed: {}", userId, e.getMessage());
+		}
 	}
 
 	private Entry entry(String uid, long calendarId, String ics, boolean editable) {
@@ -173,7 +235,7 @@ public class EventWrites {
 		}
 		Occurrences.Occurrence occurrence = parsed.occurrences().getFirst();
 		return new Entry(uid, calendarId, occurrence.title(), occurrence.location(), Ics.text(ics, "DESCRIPTION"),
-				occurrence.allDay(), occurrence.start(), occurrence.end(), editable);
+				occurrence.allDay(), occurrence.start(), occurrence.end(), editable, Ics.text(ics, Ics.APP));
 	}
 
 	private static ResponseStatusException notFound() {

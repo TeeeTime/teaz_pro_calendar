@@ -162,15 +162,29 @@ class HttpCalDav implements CalDav {
 
 	@Override
 	public String put(Credentials credentials, String calendarUrl, String href, String ics, String etag) {
-		URI target = URI.create(calendarUrl).resolve(href);
-		if (!target.getRawPath().startsWith(URI.create(calendarUrl).getRawPath())) {
-			throw new CalDavException("The event is not in this calendar.");
-		}
+		URI target = inside(calendarUrl, href);
 		Map<String, String> headers = etag == null ? Map.of("If-None-Match", "*") : Map.of("If-Match", etag);
 		Raw raw = send(credentials, "PUT", target, null, ics, "text/calendar; charset=utf-8", headers);
 		if (raw.status() == 412) throw new CalDavException.Conflict();
 		if (raw.status() / 100 != 2) throw new CalDavException("iCloud answered " + raw.status() + ".");
 		return raw.etag();
+	}
+
+	@Override
+	public void delete(Credentials credentials, String calendarUrl, String href, String etag) {
+		Raw raw = send(credentials, "DELETE", inside(calendarUrl, href), null, "", "text/plain; charset=utf-8",
+				Map.of("If-Match", etag));
+		if (raw.status() == 412) throw new CalDavException.Conflict();
+		if (raw.status() == 404) return;
+		if (raw.status() / 100 != 2) throw new CalDavException("iCloud answered " + raw.status() + ".");
+	}
+
+	private static URI inside(String calendarUrl, String href) {
+		URI target = URI.create(calendarUrl).resolve(href);
+		if (!target.getRawPath().startsWith(URI.create(calendarUrl).getRawPath())) {
+			throw new CalDavException("The event is not in this calendar.");
+		}
+		return target;
 	}
 
 	@Override

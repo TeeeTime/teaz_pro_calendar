@@ -71,6 +71,15 @@ public interface CalDav {
 	 */
 	String put(Credentials credentials, String calendarUrl, String href, String ics, String etag);
 
+	/**
+	 * Deletes one calendar object resource, but only in exactly this version
+	 * ({@link CalDavException.Conflict} if it changed in iCloud in the meantime).
+	 * Already gone counts as deleted.
+	 *
+	 * @param href absolute path of the resource, inside the calendar
+	 */
+	void delete(Credentials credentials, String calendarUrl, String href, String etag);
+
 	/** Made-up calendars, no iCloud behind it (local dev). */
 	boolean sample();
 }

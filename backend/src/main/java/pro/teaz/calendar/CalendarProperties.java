@@ -23,6 +23,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param expandPast      recurring events are stored as occurrences from this long before today ...
  * @param expandFuture    ... to this long after today
  * @param cors            other Teaz apps allowed to use the tile and entries endpoints from the browser
+ * @param clientId        Calendar's own Keycloak client: requests with a token of any other client come from
+ *                        another Teaz app, which may only change the events it added itself
  */
 @ConfigurationProperties("calendar")
 public record CalendarProperties(
@@ -35,7 +37,8 @@ public record CalendarProperties(
 		@DefaultValue("30s") Duration refreshCooldown,
 		@DefaultValue("P2Y") Period expandPast,
 		@DefaultValue("P2Y") Period expandFuture,
-		@DefaultValue Cors cors) {
+		@DefaultValue Cors cors,
+		@DefaultValue("calendar") String clientId) {
 
 	public record Cors(@DefaultValue List<String> allowedOrigins) {
 	}

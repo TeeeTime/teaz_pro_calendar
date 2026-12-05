@@ -23,7 +23,7 @@ import com.sun.net.httpserver.HttpServer;
  * redirect on the entry point, the principal and calendar home (absolute, as
  * on Apple's partition hosts), a calendar with events plus a reminders list
  * and the scheduling inbox that must be skipped, sync-collection with tokens,
- * calendar-multiget and PUT with If-Match / If-None-Match. Two calendars:
+ * calendar-multiget, PUT with If-Match / If-None-Match and DELETE with If-Match. Two calendars:
  * "Work", whose content tests change, and "Holidays", shared read-only.
  */
 public class FakeICloud implements AutoCloseable {
@@ -198,6 +198,10 @@ public class FakeICloud implements AutoCloseable {
 				send(exchange, 403, "");
 			} else if (method.equals("PUT") && path.startsWith(WORK) && path.endsWith(".ics")) {
 				put(exchange, path, body);
+			} else if (method.equals("DELETE") && path.startsWith(HOLIDAYS)) {
+				send(exchange, 403, "");
+			} else if (method.equals("DELETE") && path.startsWith(WORK) && path.endsWith(".ics")) {
+				delete(exchange, path);
 			} else {
 				send(exchange, 404, "");
 			}
@@ -219,6 +223,23 @@ public class FakeICloud implements AutoCloseable {
 		changes.add(new Change(version, href));
 		if (sendEtag) exchange.getResponseHeaders().add("ETag", stored.etag());
 		send(exchange, current == null ? 201 : 204, "");
+	}
+
+	private void delete(HttpExchange exchange, String href) throws IOException {
+		Stored current = resources.get(href);
+		String ifMatch = exchange.getRequestHeaders().getFirst("If-Match");
+		if (current == null) {
+			send(exchange, 404, "");
+			return;
+		}
+		if (ifMatch != null && !ifMatch.equals(current.etag())) {
+			send(exchange, 412, "");
+			return;
+		}
+		version++;
+		resources.remove(href);
+		changes.add(new Change(version, href));
+		send(exchange, 204, "");
 	}
 
 	private void syncCollection(HttpExchange exchange, String calendar, String body) throws IOException {

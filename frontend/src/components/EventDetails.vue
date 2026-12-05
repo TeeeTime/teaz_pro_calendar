@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Icon } from '@teeetime/teaz-pro-ui'
+import { api, errorMessage } from '@/api'
 import { eventStyle, type CalendarColors } from '@/colors'
 import { timeRange } from '@/dates'
 import type { CalendarEvent, CalendarInfo } from '@/types'
@@ -14,26 +15,57 @@ const props = defineProps<{
   canWrite: boolean
 }>()
 
-const emit = defineEmits<{ close: []; edit: [uid: string] }>()
+const emit = defineEmits<{ close: []; edit: [uid: string]; deleted: [] }>()
 
 const dialog = ref<HTMLDialogElement | null>(null)
+/** Asking "Delete this event?" instead of showing the actions. */
+const confirming = ref(false)
+const deleting = ref(false)
+const error = ref<string | null>(null)
+
+const changeable = computed(() => !!(props.event?.editable && props.event.uid && props.canWrite))
 
 watch(
   () => props.event,
   (event) => {
+    confirming.value = false
+    error.value = null
     if (event && !dialog.value?.open) dialog.value?.showModal()
     else if (!event) dialog.value?.close()
   },
 )
 
+async function remove() {
+  const uid = props.event?.uid
+  if (!uid) return
+  deleting.value = true
+  error.value = null
+  try {
+    await api.delete(`/api/entries/${encodeURIComponent(uid)}`)
+    emit('deleted')
+  } catch (e) {
+    error.value = errorMessage(e)
+    confirming.value = false
+  } finally {
+    deleting.value = false
+  }
+}
+
 /** A click on the backdrop lands on the dialog itself, not on its content. */
 function onClick(e: MouseEvent) {
-  if (e.target === dialog.value) dialog.value?.close()
+  if (e.target === dialog.value && !deleting.value) dialog.value?.close()
 }
 </script>
 
 <template>
-  <dialog ref="dialog" class="details" aria-labelledby="details-title" @close="emit('close')" @click="onClick">
+  <dialog
+    ref="dialog"
+    class="details"
+    aria-labelledby="details-title"
+    @close="emit('close')"
+    @click="onClick"
+    @cancel="deleting && $event.preventDefault()"
+  >
     <div v-if="event" class="details__body" :style="eventStyle(colors, event.calendarId)">
       <p class="details__calendar">
         <span class="swatch" />
@@ -49,13 +81,26 @@ function onClick(e: MouseEvent) {
             : 'Recurring events and invitations can only be changed in Apple Calendar.'
         }}
       </p>
-      <form method="dialog" class="details__actions">
+      <p v-if="error" class="notice notice--error details__error" role="alert">{{ error }}</p>
+      <div v-if="confirming" class="details__actions details__confirm" role="group" aria-labelledby="details-confirm">
+        <p id="details-confirm" class="details__question">Delete this event, also from iCloud?</p>
+        <button type="button" class="btn" :disabled="deleting" @click="confirming = false">Keep</button>
+        <button type="button" class="btn details__delete" :disabled="deleting" @click="remove">
+          {{ deleting ? 'Deleting…' : 'Delete' }}
+        </button>
+      </div>
+      <form v-else method="dialog" class="details__actions">
         <button
-          v-if="event.editable && event.uid && canWrite"
+          v-if="changeable"
           type="button"
-          class="btn"
-          @click="emit('edit', event.uid)"
+          class="btn details__ask"
+          aria-label="Delete"
+          title="Delete"
+          @click="confirming = true"
         >
+          <Icon name="trash" />
+        </button>
+        <button v-if="changeable && event.uid" type="button" class="btn" @click="emit('edit', event.uid)">
           <Icon name="pencil" />
           Edit
         </button>
@@ -115,8 +160,35 @@ function onClick(e: MouseEvent) {
 
 .details__actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
   margin-top: 20px;
+}
+
+.details__error {
+  margin-top: 12px;
+}
+
+/* Delete sits apart from Edit and Close, on the left. */
+.details__ask {
+  margin-right: auto;
+}
+
+.details__question {
+  flex: 1 1 100%;
+  font-weight: 600;
+}
+
+.details__delete,
+.details__delete:hover:not(:disabled) {
+  color: #ffffff;
+  background-color: var(--color-status-critical);
+  border-color: var(--color-status-critical);
+}
+
+.details__delete:hover:not(:disabled) {
+  filter: brightness(1.1);
 }
 </style>

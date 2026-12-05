@@ -49,7 +49,10 @@ export interface Entry {
   /** Like CalendarEvent's. */
   start: string
   end: string
+  /** The asking app may change and delete it. */
   editable: boolean
+  /** The Teaz app that added it (Keycloak client id); null for the user's own events. */
+  addedBy: string | null
 }
 
 /** What's sent to add or change an event. Times without offset are in Berlin; all-day end is exclusive. */

@@ -53,10 +53,19 @@ public final class Ics {
 		return event.stream().map(Ics::name).noneMatch(name -> name.equals("ORGANIZER") || name.equals("ATTENDEE"));
 	}
 
+	/** Which Teaz app added the event (its Keycloak client id); missing on the user's own events. */
+	public static final String APP = "X-TEAZ-APP";
+
 	/** A new calendar object with one event. */
 	public static String create(String uid, Draft draft, Instant now, ZoneId zone) {
+		return create(uid, draft, null, now, zone);
+	}
+
+	/** @param app the Teaz app adding it, kept in {@link #APP}; null: the user */
+	public static String create(String uid, Draft draft, String app, Instant now, ZoneId zone) {
 		List<String> lines = new ArrayList<>(List.of("BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Teaz//Calendar//EN",
 				"BEGIN:VEVENT", "UID:" + uid, "CREATED:" + UTC.format(now), "SEQUENCE:0"));
+		if (app != null) lines.add(APP + ":" + escape(app));
 		lines.addAll(properties(draft, now, zone, true));
 		lines.addAll(List.of("END:VEVENT", "END:VCALENDAR"));
 		return fold(lines);

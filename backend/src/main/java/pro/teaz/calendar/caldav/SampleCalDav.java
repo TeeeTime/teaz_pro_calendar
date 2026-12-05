@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +41,8 @@ class SampleCalDav implements CalDav {
 	// Written events: calendar URL -> href -> resource, and the version each href was last written in.
 	private final Map<String, Map<String, Resource>> written = new HashMap<>();
 	private final Map<String, Integer> writtenIn = new HashMap<>();
+	// Deleted events (made-up or written): href -> the version it was deleted in.
+	private final Map<String, Integer> deletedIn = new HashMap<>();
 	private int version;
 
 	SampleCalDav(Clock clock, ZoneId zone) {
@@ -70,7 +73,11 @@ class SampleCalDav implements CalDav {
 			all(calendarUrl).forEach((href, resource) -> {
 				if (writtenIn.getOrDefault(href, 0) > since) changed.put(href, resource.etag());
 			});
-			return new Changes(token, changed, Set.of(), false);
+			Set<String> deleted = new HashSet<>();
+			deletedIn.forEach((href, in) -> {
+				if (in > since && href.startsWith("/calendars/" + calendarUrl.substring(HOME.length()))) deleted.add(href);
+			});
+			return new Changes(token, changed, deleted, false);
 		}
 		Map<String, String> all = new LinkedHashMap<>();
 		all(calendarUrl).forEach((href, resource) -> all.put(href, resource.etag()));
@@ -97,7 +104,20 @@ class SampleCalDav implements CalDav {
 		String newEtag = "\"w" + version + "\"";
 		written.computeIfAbsent(calendarUrl, url -> new LinkedHashMap<>()).put(href, new Resource(href, newEtag, ics));
 		writtenIn.put(href, version);
+		deletedIn.remove(href);
 		return newEtag;
+	}
+
+	@Override
+	public synchronized void delete(Credentials credentials, String calendarUrl, String href, String etag) {
+		if (HOLIDAYS.equals(calendarUrl)) throw new CalDavException("iCloud answered 403.");
+		Resource current = all(calendarUrl).get(href);
+		if (current == null) return;
+		if (!current.etag().equals(etag)) throw new CalDavException.Conflict();
+		version++;
+		written.getOrDefault(calendarUrl, new HashMap<>()).remove(href);
+		writtenIn.remove(href);
+		deletedIn.put(href, version);
 	}
 
 	/** The made-up events with what was written over them. */
@@ -105,6 +125,7 @@ class SampleCalDav implements CalDav {
 		Map<String, Resource> all = new LinkedHashMap<>();
 		resources(calendarUrl).forEach((href, ics) -> all.put(href, new Resource(href, "\"1\"", ics)));
 		all.putAll(written.getOrDefault(calendarUrl, Map.of()));
+		all.keySet().removeAll(deletedIn.keySet());
 		return all;
 	}
 

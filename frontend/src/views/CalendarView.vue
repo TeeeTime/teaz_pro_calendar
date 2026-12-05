@@ -118,6 +118,11 @@ async function onSaved(entry: Entry) {
   else await loadEvents().catch((e) => (loadError.value = errorMessage(e)))
 }
 
+async function onDeleted() {
+  selected.value = null
+  await loadEvents().catch((e) => (loadError.value = errorMessage(e)))
+}
+
 let request = 0
 let followUp: ReturnType<typeof setTimeout> | undefined
 
@@ -379,6 +384,7 @@ onBeforeUnmount(() => {
       :can-write="canWrite"
       @close="selected = null"
       @edit="editEvent"
+      @deleted="onDeleted"
     />
 
     <EventEditor
