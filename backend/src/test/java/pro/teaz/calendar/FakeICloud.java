@@ -25,6 +25,7 @@ import com.sun.net.httpserver.HttpServer;
  * and the scheduling inbox that must be skipped, sync-collection with tokens,
  * calendar-multiget, PUT with If-Match / If-None-Match and DELETE with If-Match. Two calendars:
  * "Work", whose content tests change, and "Holidays", shared read-only.
+ * MKCALENDAR adds more, which can be renamed and deleted as on the iPhone.
  */
 public class FakeICloud implements AutoCloseable {
 
@@ -36,6 +37,7 @@ public class FakeICloud implements AutoCloseable {
 
 	private static final Pattern TOKEN = Pattern.compile("<d:sync-token>(.*?)</d:sync-token>");
 	private static final Pattern HREF = Pattern.compile("<d:href>(.*?)</d:href>");
+	private static final Pattern DISPLAYNAME = Pattern.compile("<d:displayname>(.*?)</d:displayname>");
 
 	private record Stored(String etag, String ics) {
 	}
@@ -46,6 +48,8 @@ public class FakeICloud implements AutoCloseable {
 	private final HttpServer server;
 	private final Map<String, Stored> resources = new LinkedHashMap<>();
 	private final List<Change> changes = new ArrayList<>();
+	/** Calendars made with MKCALENDAR: path to name, in order. */
+	private final Map<String, String> made = new LinkedHashMap<>();
 	private int version;
 	private int oldestToken;
 	private String password;
@@ -68,6 +72,7 @@ public class FakeICloud implements AutoCloseable {
 	public synchronized void reset() {
 		resources.clear();
 		changes.clear();
+		made.clear();
 		fetched.clear();
 		version = 0;
 		oldestToken = 0;
@@ -94,6 +99,43 @@ public class FakeICloud implements AutoCloseable {
 			if (href.startsWith(WORK)) work.put(href, stored.ics());
 		});
 		return work;
+	}
+
+	/** The calendars made with MKCALENDAR: path to name. */
+	public synchronized Map<String, String> made() {
+		return new LinkedHashMap<>(made);
+	}
+
+	/** As on the iPhone: the calendar and its events are gone. */
+	public synchronized void deleteCalendar(String path) {
+		made.remove(path);
+		resources.keySet().removeIf(href -> href.startsWith(path));
+	}
+
+	public synchronized void renameCalendar(String path, String name) {
+		made.replace(path, name);
+	}
+
+	/** The stored resources of a calendar, by href. */
+	public synchronized Map<String, String> in(String calendar) {
+		Map<String, String> in = new LinkedHashMap<>();
+		resources.forEach((href, stored) -> {
+			if (href.startsWith(calendar)) in.put(href, stored.ics());
+		});
+		return in;
+	}
+
+	private boolean isCalendar(String path) {
+		return CALENDARS.contains(path) || made.containsKey(path);
+	}
+
+	/** The calendar a resource would be in, if it can be written: Work and the made ones. */
+	private boolean writable(String calendar) {
+		return calendar.equals(WORK) || made.containsKey(calendar);
+	}
+
+	private static String parent(String href) {
+		return href.substring(0, href.lastIndexOf('/') + 1);
 	}
 
 	public synchronized void setPassword(String password) {
@@ -189,18 +231,28 @@ public class FakeICloud implements AutoCloseable {
 								+ "<d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set>"),
 						response(HOME + "reminders/", "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
 								+ "<d:displayname>Reminders</d:displayname>"
-								+ "<c:supported-calendar-component-set><c:comp name=\"VTODO\"/></c:supported-calendar-component-set>")));
-			} else if (method.equals("REPORT") && CALENDARS.contains(path) && body.contains("sync-collection")) {
+								+ "<c:supported-calendar-component-set><c:comp name=\"VTODO\"/></c:supported-calendar-component-set>"))
+						.replace("</d:multistatus>", madeResponses() + "</d:multistatus>"));
+			} else if (method.equals("MKCALENDAR") && path.startsWith(HOME) && path.endsWith("/")
+					&& path.indexOf('/', HOME.length()) == path.length() - 1) {
+				if (isCalendar(path)) {
+					send(exchange, 405, "");
+				} else {
+					Matcher name = DISPLAYNAME.matcher(body);
+					made.put(path, name.find() ? name.group(1).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") : "");
+					send(exchange, 201, "");
+				}
+			} else if (method.equals("REPORT") && isCalendar(path) && body.contains("sync-collection")) {
 				syncCollection(exchange, path, body);
-			} else if (method.equals("REPORT") && CALENDARS.contains(path) && body.contains("calendar-multiget")) {
+			} else if (method.equals("REPORT") && isCalendar(path) && body.contains("calendar-multiget")) {
 				multiget(exchange, body);
 			} else if (method.equals("PUT") && path.startsWith(HOLIDAYS)) {
 				send(exchange, 403, "");
-			} else if (method.equals("PUT") && path.startsWith(WORK) && path.endsWith(".ics")) {
+			} else if (method.equals("PUT") && writable(parent(path)) && path.endsWith(".ics")) {
 				put(exchange, path, body);
 			} else if (method.equals("DELETE") && path.startsWith(HOLIDAYS)) {
 				send(exchange, 403, "");
-			} else if (method.equals("DELETE") && path.startsWith(WORK) && path.endsWith(".ics")) {
+			} else if (method.equals("DELETE") && writable(parent(path)) && path.endsWith(".ics")) {
 				delete(exchange, path);
 			} else {
 				send(exchange, 404, "");
@@ -240,6 +292,16 @@ public class FakeICloud implements AutoCloseable {
 		resources.remove(href);
 		changes.add(new Change(version, href));
 		send(exchange, 204, "");
+	}
+
+	private String madeResponses() {
+		StringBuilder responses = new StringBuilder();
+		made.forEach((path, name) -> responses.append(response(path,
+				"<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>" + name
+						.replace("&", "&amp;").replace("<", "&lt;") + "</d:displayname>"
+						+ "<c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set>"
+						+ "<d:current-user-privilege-set><d:privilege><d:all/></d:privilege></d:current-user-privilege-set>")));
+		return responses.toString();
 	}
 
 	private void syncCollection(HttpExchange exchange, String calendar, String body) throws IOException {

@@ -22,13 +22,15 @@ import org.springframework.web.server.ResponseStatusException;
 
 import pro.teaz.calendar.CalendarProperties;
 import pro.teaz.calendar.security.CurrentUser;
+import pro.teaz.calendar.sync.AppCalendars;
 import pro.teaz.calendar.sync.EventWrites;
 import pro.teaz.calendar.sync.Ics;
 
 /**
  * Adding, changing and deleting events in the user's iCloud calendar, for this
  * app and for other Teaz apps (cross-origin from {@code calendar.cors.allowed-origins}).
- * Other apps may only change and delete the events they added themselves.
+ * Other apps write into their own calendars ({@code calendarKey}, see
+ * AppCalendars) and may only change and delete the events in them.
  * See the README's API section.
  */
 @RestController
@@ -53,11 +55,14 @@ class EntryController {
 	/**
 	 * What a caller sends to add or change an event.
 	 *
-	 * @param calendarId where to add it; null: the first writable calendar. On a change: null or the same.
+	 * @param calendarId  Calendar itself: where to add it; null: the first writable calendar. On a change: null
+	 *                    or the same. Not for other apps.
+	 * @param calendarKey other apps: which of their own calendars; null: {@code default}. On a change: null or
+	 *                    the same.
 	 * @param allDay     start and end are days ({@code 2026-10-23}), end the day after the last one; otherwise
 	 *                   times, {@code 2026-10-23T09:30} in calendar.timezone or with an offset
 	 */
-	record Input(Long calendarId, String title, String location, String notes, Boolean allDay, String start,
+	record Input(Long calendarId, String calendarKey, String title, String location, String notes, Boolean allDay, String start,
 			String end) {
 	}
 
@@ -83,7 +88,7 @@ class EntryController {
 
 	@GetMapping("/status")
 	Status status() {
-		EventWrites.Access access = writes.access(currentUser.id());
+		EventWrites.Access access = writes.access(currentUser.id(), currentUser.app());
 		return new Status(access.blocked() != EventWrites.Blocked.NOT_CONNECTED, access.blocked() == null,
 				access.blocked() == null ? null : access.blocked().code(),
 				access.calendars().stream()
@@ -99,13 +104,14 @@ class EntryController {
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
 	Entry create(@RequestBody Input input) {
-		return json(writes.create(currentUser.id(), currentUser.app(), input.calendarId(), draft(input)));
+		return json(writes.create(currentUser.id(), currentUser.app(), input.calendarId(), key(input), draft(input)));
 	}
 
 	/** Replaces title, location, notes and times (a missing location or notes removes it). */
 	@PutMapping("/{uid}")
 	Entry update(@PathVariable String uid, @RequestBody Input input) {
-		return json(writes.update(currentUser.id(), currentUser.app(), uid, input.calendarId(), draft(input)));
+		return json(writes.update(currentUser.id(), currentUser.app(), uid, input.calendarId(), key(input),
+				draft(input)));
 	}
 
 	@DeleteMapping("/{uid}")
@@ -113,6 +119,13 @@ class EntryController {
 	void delete(@PathVariable String uid) {
 		writes.delete(currentUser.id(), currentUser.app(), uid);
 	}
+
+	private static String key(Input input) {
+		if (input.calendarKey() != null && !AppCalendars.validKey(input.calendarKey())) throw badRequest(BAD_KEY);
+		return input.calendarKey();
+	}
+
+	static final String BAD_KEY = "\"calendarKey\" must be 1 to 64 letters, digits, '.', '_' or '-'.";
 
 	private Ics.Draft draft(Input input) {
 		String title = text(input.title(), MAX_TITLE, "title");

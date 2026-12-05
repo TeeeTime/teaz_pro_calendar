@@ -88,6 +88,7 @@ class EntryFlowTests {
 	@BeforeEach
 	void reset() {
 		jdbc.sql("DELETE FROM calendar_account").update();
+		jdbc.sql("DELETE FROM app_calendar").update();
 		icloud.reset();
 		clock.set(LocalDateTime.of(2026, 10, 21, 12, 0));
 		icloud.put("dentist", event("dentist", "Dentist", "LOCATION:Hauptstr. 5",
@@ -399,42 +400,183 @@ class EntryFlowTests {
 		assertThat(shown("Lunch, with Sam; outside")).isNull();
 	}
 
+	// --- Other apps: their own calendars -------------------------------------------------------
+
+	private static final JwtRequestPostProcessor FITNESS = app("a", "fitness");
+	private static final JwtRequestPostProcessor STUDY = app("a", "study");
+
+	private static Map<String, Object> workout(String key) {
+		Map<String, Object> body = new HashMap<>(Map.of("title", "Leg day", "start", "2026-10-22T18:00",
+				"end", "2026-10-22T19:00"));
+		if (key != null) body.put("calendarKey", key);
+		return body;
+	}
+
+	/** The path of the single calendar made so far. */
+	private static String madeCalendar() {
+		assertThat(icloud.made()).hasSize(1);
+		return icloud.made().keySet().iterator().next();
+	}
+
 	@Test
-	void otherAppsOnlyChangeAndDeleteTheEventsTheyAdded() throws Exception {
+	void anAppsEventsGoIntoItsOwnCalendarMadeWithTheFirstOne() throws Exception {
 		connect("a");
-		JwtRequestPostProcessor portal = app("a", "portal");
-		JsonNode created = body(send(post("/api/entries"), portal, lunch()).andExpect(status().isCreated()));
+		JsonNode status = body(mvc.perform(get("/api/entries/status").with(FITNESS)).andExpect(status().isOk()));
+		assertThat(status.path("canWrite").asBoolean()).isTrue();
+
+		// The name only: nothing in iCloud yet.
+		JsonNode named = body(send(put("/api/calendars/default"), FITNESS, Map.of("name", "Sport")).andExpect(status().isOk()));
+		assertThat(named.path("name").asString()).isEqualTo("Sport");
+		assertThat(named.path("created").asBoolean()).isFalse();
+		assertThat(icloud.made()).isEmpty();
+
+		JsonNode created = body(send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated()));
+		String calendar = madeCalendar();
+		assertThat(calendar).matches(FakeICloud.HOME + "[0-9A-F-]{36}/");
+		assertThat(icloud.made().get(calendar)).isEqualTo("Sport");
 		String uid = created.path("uid").asString();
-		assertThat(created.path("addedBy").asString()).isEqualTo("portal");
+		assertThat(icloud.ics(calendar + uid + ".ics")).contains("SUMMARY:Leg day", "X-TEAZ-APP:fitness");
 		assertThat(created.path("editable").asBoolean()).isTrue();
-		assertThat(icloud.ics(FakeICloud.WORK + uid + ".ics")).contains("X-TEAZ-APP:portal");
 
-		// The user's own events: readable, but protected.
-		JsonNode dentist = body(mvc.perform(get("/api/entries/dentist").with(portal)).andExpect(status().isOk()));
+		// Shown in Calendar right away, in the new calendar.
+		JsonNode week = read(WEEK, "a");
+		long sport = -1;
+		for (JsonNode c : week.path("calendars")) if (c.path("name").asString().equals("Sport")) sport = c.path("id").asLong();
+		assertThat(shown("Leg day").path("calendarId").asLong()).isEqualTo(sport);
+
+		// The next event goes into the same calendar; a sync changes nothing about that.
+		clock.advance(Duration.ofMinutes(1));
+		mvc.perform(post("/api/account/sync").with(user("a"))).andExpect(status().isOk());
+		send(post("/api/entries"), FITNESS, workout("default")).andExpect(status().isCreated());
+		assertThat(icloud.made()).hasSize(1);
+		assertThat(icloud.in(calendar)).hasSize(2);
+		JsonNode list = body(mvc.perform(get("/api/calendars").with(FITNESS)).andExpect(status().isOk()));
+		assertThat(list.size()).isEqualTo(1);
+		assertThat(list.get(0).path("created").asBoolean()).isTrue();
+	}
+
+	@Test
+	void anAppCanHaveSeveralCalendarsNamedAfterItWithoutAName() throws Exception {
+		connect("a");
+		send(post("/api/entries"), STUDY, workout(null)).andExpect(status().isCreated());
+		send(post("/api/entries"), STUDY, workout("lernplan")).andExpect(status().isCreated());
+		send(put("/api/calendars/pruefungen"), STUDY, Map.of("name", "Prüfungen")).andExpect(status().isOk());
+		send(post("/api/entries"), STUDY, workout("pruefungen")).andExpect(status().isCreated());
+		assertThat(icloud.made().values()).containsExactly("study", "study – lernplan", "Prüfungen");
+		assertThat(icloud.made().keySet()).doesNotHaveDuplicates();
+	}
+
+	@Test
+	void aCalendarRenamedOnThePhoneKeepsItsNameAndItsEvents() throws Exception {
+		connect("a");
+		send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated());
+		String calendar = madeCalendar();
+		icloud.renameCalendar(calendar, "Training");
+		clock.advance(Duration.ofMinutes(1));
+		mvc.perform(post("/api/account/sync").with(user("a"))).andExpect(status().isOk());
+
+		// A name set now is only stored; Calendar doesn't rename it in iCloud.
+		send(put("/api/calendars/default"), FITNESS, Map.of("name", "Sport")).andExpect(status().isOk());
+		send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated());
+		assertThat(icloud.made()).containsExactly(Map.entry(calendar, "Training"));
+		assertThat(icloud.in(calendar)).hasSize(2);
+		List<String> names = new java.util.ArrayList<>();
+		read(WEEK, "a").path("calendars").forEach(c -> names.add(c.path("name").asString()));
+		assertThat(names).contains("Training").doesNotContain("Sport");
+	}
+
+	@Test
+	void aCalendarDeletedInICloudIsMadeAgainWithTheNextEvent() throws Exception {
+		connect("a");
+		send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated());
+		String first = madeCalendar();
+
+		// Deleted on the phone, not synced yet: iCloud answers 404, a new one is made and the event goes there.
+		icloud.deleteCalendar(first);
+		JsonNode again = body(send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated()));
+		assertThat(icloud.made()).hasSize(1).doesNotContainKey(first);
+		String second = madeCalendar();
+		assertThat(icloud.ics(second + again.path("uid").asString() + ".ics")).contains("SUMMARY:Leg day");
+
+		// Deleted and synced: made again without trying the old one.
+		icloud.deleteCalendar(second);
+		clock.advance(Duration.ofMinutes(1));
+		mvc.perform(post("/api/account/sync").with(user("a"))).andExpect(status().isOk());
+		send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated());
+		String third = madeCalendar();
+		assertThat(third).isNotEqualTo(second);
+		assertThat(icloud.in(third)).hasSize(1);
+	}
+
+	@Test
+	void reconnectingTheSameAppleIdKeepsUsingTheAppsCalendar() throws Exception {
+		connect("a");
+		send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated());
+		String calendar = madeCalendar();
+		mvc.perform(delete("/api/account").with(user("a"))).andExpect(status().is2xxSuccessful());
+		connect("a");
+		send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated());
+		assertThat(icloud.made()).containsOnlyKeys(calendar);
+		assertThat(icloud.in(calendar)).hasSize(2);
+	}
+
+	@Test
+	void anAppOnlyWritesInItsOwnCalendars() throws Exception {
+		connect("a");
+		String fitnessUid = body(send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated()))
+			.path("uid").asString();
+		String studyUid = body(send(post("/api/entries"), STUDY, workout(null)).andExpect(status().isCreated()))
+			.path("uid").asString();
+		assertThat(icloud.made()).hasSize(2);
+		Map<String, Object> change = workout(null);
+		change.put("title", "Changed");
+
+		// Not into the user's calendars ...
+		Map<String, Object> intoWork = workout(null);
+		intoWork.put("calendarId", calendarId("Work"));
+		send(post("/api/entries"), FITNESS, intoWork).andExpect(status().isBadRequest());
+		// ... nor their events.
+		JsonNode dentist = body(mvc.perform(get("/api/entries/dentist").with(FITNESS)).andExpect(status().isOk()));
 		assertThat(dentist.path("editable").asBoolean()).isFalse();
-		assertThat(dentist.path("addedBy").isNull()).isTrue();
-		Map<String, Object> change = Map.of("title", "x", "start", "2026-10-22T10:00", "end", "2026-10-22T11:00");
-		send(put("/api/entries/dentist"), portal, change).andExpect(status().isForbidden());
-		mvc.perform(delete("/api/entries/dentist").with(portal)).andExpect(status().isForbidden());
+		send(put("/api/entries/dentist"), FITNESS, change).andExpect(status().isForbidden());
+		mvc.perform(delete("/api/entries/dentist").with(FITNESS)).andExpect(status().isForbidden());
 		assertThat(icloud.ics("dentist")).contains("SUMMARY:Dentist");
+		// Another app's events neither, also not with a token without a client.
+		send(put("/api/entries/" + studyUid), FITNESS, change).andExpect(status().isForbidden());
+		mvc.perform(delete("/api/entries/" + studyUid).with(FITNESS)).andExpect(status().isForbidden());
+		mvc.perform(delete("/api/entries/" + fitnessUid).with(jwt().jwt(t -> t.subject("a"))))
+			.andExpect(status().isForbidden());
 
-		// Another app's events are protected the same way, also from a token without a client.
-		JwtRequestPostProcessor shopping = app("a", "shopping");
-		JwtRequestPostProcessor anonymous = jwt().jwt(token -> token.subject("a"));
-		assertThat(body(mvc.perform(get("/api/entries/" + uid).with(shopping))).path("editable").asBoolean()).isFalse();
-		send(put("/api/entries/" + uid), shopping, change).andExpect(status().isForbidden());
-		mvc.perform(delete("/api/entries/" + uid).with(shopping)).andExpect(status().isForbidden());
-		mvc.perform(delete("/api/entries/dentist").with(anonymous)).andExpect(status().isForbidden());
+		// Its own: changed and deleted. Moving it to another of its calendars isn't supported.
+		send(put("/api/entries/" + fitnessUid), FITNESS, change).andExpect(status().isOk());
+		send(put("/api/entries/" + fitnessUid), FITNESS, workout("other")).andExpect(status().is(422));
+		mvc.perform(delete("/api/entries/" + fitnessUid).with(FITNESS)).andExpect(status().isNoContent());
 
-		// The app changes its own event; it stays the app's.
-		send(put("/api/entries/" + uid), portal, change).andExpect(status().isOk());
-		assertThat(icloud.ics(FakeICloud.WORK + uid + ".ics")).contains("SUMMARY:x", "X-TEAZ-APP:portal");
-		// The user may change it too, in Calendar.
-		JsonNode asUser = read("/api/entries/" + uid, "a");
-		assertThat(asUser.path("editable").asBoolean()).isTrue();
-		assertThat(asUser.path("addedBy").asString()).isEqualTo("portal");
+		// The user may change everything, also in the apps' calendars.
+		assertThat(read("/api/entries/" + studyUid, "a").path("editable").asBoolean()).isTrue();
+		send(put("/api/entries/" + studyUid), "a", change).andExpect(status().isOk());
+	}
 
-		mvc.perform(delete("/api/entries/" + uid).with(portal)).andExpect(status().isNoContent());
-		assertThat(icloud.ics(FakeICloud.WORK + uid + ".ics")).isNull();
+	@Test
+	void eachUserHasTheirOwnAppCalendars() throws Exception {
+		connect("a");
+		connect("b");
+		send(post("/api/entries"), FITNESS, workout(null)).andExpect(status().isCreated());
+		send(post("/api/entries"), app("b", "fitness"), workout(null)).andExpect(status().isCreated());
+		assertThat(icloud.made()).hasSize(2);
+		assertThat(body(mvc.perform(get("/api/calendars").with(app("c", "fitness")))).size()).isZero();
+		send(post("/api/entries"), app("c", "fitness"), workout(null)).andExpect(status().isConflict());
+	}
+
+	@Test
+	void rejectsWrongUseOfAppCalendars() throws Exception {
+		connect("a");
+		send(post("/api/entries"), "a", workout("default")).andExpect(status().isBadRequest());
+		send(post("/api/entries"), FITNESS, workout("not a key!")).andExpect(status().isBadRequest());
+		send(put("/api/calendars/default"), user("a"), Map.of("name", "Mine")).andExpect(status().isForbidden());
+		mvc.perform(get("/api/calendars").with(user("a"))).andExpect(status().isForbidden());
+		send(put("/api/calendars/default"), FITNESS, Map.of("name", " ")).andExpect(status().isBadRequest());
+		send(put("/api/calendars/x y"), FITNESS, Map.of("name", "Sport")).andExpect(status().isBadRequest());
+		assertThat(icloud.made()).isEmpty();
 	}
 }

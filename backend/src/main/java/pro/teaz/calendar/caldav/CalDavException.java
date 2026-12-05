@@ -36,6 +36,13 @@ public class CalDavException extends RuntimeException {
 		}
 	}
 
+	/** 404 (or 409) on a write: what it's written into doesn't exist (any more), e.g. a deleted calendar. */
+	public static class Missing extends CalDavException {
+		public Missing() {
+			super("This calendar or event no longer exists in iCloud.");
+		}
+	}
+
 	/** The server no longer knows the sync token: fetch the whole calendar again. */
 	public static class InvalidSyncToken extends CalDavException {
 		public InvalidSyncToken() {

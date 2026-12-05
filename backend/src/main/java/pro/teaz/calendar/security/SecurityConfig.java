@@ -20,7 +20,7 @@ import pro.teaz.calendar.CalendarProperties;
  * (Bearer JWT) issued by the realm configured in application-prod.properties.
  * No role needed: every Teaz user may use Calendar. {@code /api/events/today}
  * (the Portal tile) and {@code /api/entries/**} (adding, changing and deleting
- * events) are also usable cross-origin from the apps in
+ * events) and {@code /api/calendars/**} (the apps' own calendars) are also usable cross-origin from the apps in
  * {@code calendar.cors.allowed-origins}, with the same rules. Which app asks
  * comes from the token, not the origin (see CurrentUser#app).
  */
@@ -52,9 +52,15 @@ public class SecurityConfig {
 		entries.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE"));
 		entries.setAllowedHeaders(List.of("Authorization", "Content-Type"));
 
+		CorsConfiguration calendars = new CorsConfiguration();
+		calendars.setAllowedOrigins(properties.cors().allowedOrigins());
+		calendars.setAllowedMethods(List.of("GET", "PUT"));
+		calendars.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+
 		UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
 		source.registerCorsConfiguration("/api/events/today", tile);
 		source.registerCorsConfiguration("/api/entries/**", entries);
+		source.registerCorsConfiguration("/api/calendars/**", calendars);
 		return source;
 	}
 }

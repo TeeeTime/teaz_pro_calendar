@@ -7,11 +7,13 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -43,6 +45,8 @@ class SampleCalDav implements CalDav {
 	private final Map<String, Integer> writtenIn = new HashMap<>();
 	// Deleted events (made-up or written): href -> the version it was deleted in.
 	private final Map<String, Integer> deletedIn = new HashMap<>();
+	// Calendars made with mkcalendar: URL -> name.
+	private final Map<String, String> created = new LinkedHashMap<>();
 	private int version;
 
 	SampleCalDav(Clock clock, ZoneId zone) {
@@ -57,10 +61,19 @@ class SampleCalDav implements CalDav {
 	}
 
 	@Override
-	public List<RemoteCalendar> calendars(Credentials credentials, String homeUrl) {
-		return List.of(new RemoteCalendar(WORK, "Work", "#f59e0b", true),
+	public synchronized List<RemoteCalendar> calendars(Credentials credentials, String homeUrl) {
+		List<RemoteCalendar> calendars = new ArrayList<>(List.of(new RemoteCalendar(WORK, "Work", "#f59e0b", true),
 				new RemoteCalendar(PRIVATE, "Home", "#10b981", true),
-				new RemoteCalendar(HOLIDAYS, "Holidays", "#8b5cf6", false));
+				new RemoteCalendar(HOLIDAYS, "Holidays", "#8b5cf6", false)));
+		created.forEach((url, name) -> calendars.add(new RemoteCalendar(url, name, "#ec4899", true)));
+		return calendars;
+	}
+
+	@Override
+	public synchronized String mkcalendar(Credentials credentials, String homeUrl, String name) {
+		String url = HOME + UUID.randomUUID().toString().toUpperCase(Locale.ROOT) + "/";
+		created.put(url, name);
+		return url;
 	}
 
 	@Override
@@ -96,6 +109,9 @@ class SampleCalDav implements CalDav {
 			throw new CalDavException("The event is not in this calendar.");
 		}
 		if (HOLIDAYS.equals(calendarUrl)) throw new CalDavException("iCloud answered 403.");
+		if (!Set.of(WORK, PRIVATE).contains(calendarUrl) && !created.containsKey(calendarUrl)) {
+			throw new CalDavException.Missing();
+		}
 		Resource current = all(calendarUrl).get(href);
 		if (etag == null ? current != null : current == null || !etag.equals(current.etag())) {
 			throw new CalDavException.Conflict();

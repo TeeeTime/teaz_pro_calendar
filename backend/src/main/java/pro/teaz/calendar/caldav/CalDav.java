@@ -80,6 +80,15 @@ public interface CalDav {
 	 */
 	void delete(Credentials credentials, String calendarUrl, String href, String etag);
 
+	/**
+	 * Creates a calendar for events in the home (MKCALENDAR), at a new random
+	 * path, as Apple does. The name is only set here; renaming it later on a
+	 * device is up to the user.
+	 *
+	 * @return its URL, as {@link #calendars} lists it
+	 */
+	String mkcalendar(Credentials credentials, String homeUrl, String name);
+
 	/** Made-up calendars, no iCloud behind it (local dev). */
 	boolean sample();
 }

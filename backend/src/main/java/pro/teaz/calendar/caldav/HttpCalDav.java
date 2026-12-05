@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import org.w3c.dom.Element;
 
@@ -166,6 +167,8 @@ class HttpCalDav implements CalDav {
 		Map<String, String> headers = etag == null ? Map.of("If-None-Match", "*") : Map.of("If-Match", etag);
 		Raw raw = send(credentials, "PUT", target, null, ics, "text/calendar; charset=utf-8", headers);
 		if (raw.status() == 412) throw new CalDavException.Conflict();
+		// 404, or WebDAV's 409 for a missing parent collection: the calendar is gone.
+		if (raw.status() == 404 || raw.status() == 409) throw new CalDavException.Missing();
 		if (raw.status() / 100 != 2) throw new CalDavException("iCloud answered " + raw.status() + ".");
 		return raw.etag();
 	}
@@ -177,6 +180,20 @@ class HttpCalDav implements CalDav {
 		if (raw.status() == 412) throw new CalDavException.Conflict();
 		if (raw.status() == 404) return;
 		if (raw.status() / 100 != 2) throw new CalDavException("iCloud answered " + raw.status() + ".");
+	}
+
+	@Override
+	public String mkcalendar(Credentials credentials, String homeUrl, String name) {
+		URI target = URI.create(homeUrl).resolve(UUID.randomUUID().toString().toUpperCase(Locale.ROOT) + "/");
+		String body = """
+				<?xml version="1.0" encoding="utf-8"?>\
+				<c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop>\
+				<d:displayname>%s</d:displayname>\
+				<c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>\
+				</d:prop></d:set></c:mkcalendar>""".formatted(escape(name));
+		Raw raw = send(credentials, "MKCALENDAR", target, null, body, "application/xml; charset=utf-8", Map.of());
+		if (raw.status() != 201) throw new CalDavException("iCloud answered " + raw.status() + " to a new calendar.");
+		return raw.uri().toString();
 	}
 
 	private static URI inside(String calendarUrl, String href) {
