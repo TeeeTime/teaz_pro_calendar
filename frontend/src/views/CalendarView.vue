@@ -4,6 +4,7 @@ import { Icon, SegmentedControl, type SegmentedOption } from '@teeetime/teaz-pro
 import ConnectICloud from '@/components/ConnectICloud.vue'
 import DayView from '@/components/DayView.vue'
 import EventDetails from '@/components/EventDetails.vue'
+import EventEditor, { type EditorTarget } from '@/components/EventEditor.vue'
 import MonthView from '@/components/MonthView.vue'
 import WeekView from '@/components/WeekView.vue'
 import { api, errorMessage } from '@/api'
@@ -19,7 +20,7 @@ import {
   syncedLabel,
   today,
 } from '@/dates'
-import type { AccountStatus, CalendarEvent, EventList, ViewMode } from '@/types'
+import type { AccountStatus, CalendarEvent, Entry, EventList, ViewMode } from '@/types'
 
 // The backend refreshes its copy from iCloud when it's older than 2 minutes and
 // we ask; asking that often keeps the page current without a reload.
@@ -42,6 +43,7 @@ const list = ref<EventList | null>(null)
 const currentDay = ref(today())
 const currentMinutes = ref(nowMinutes())
 const selected = ref<CalendarEvent | null>(null)
+const editing = ref<EditorTarget | null>(null)
 const busy = ref(false)
 const confirmingDisconnect = ref(false)
 // "Later" on the new-password prompt; it comes back on the next visit.
@@ -77,6 +79,11 @@ const title = computed(() => {
   return `${dayLabel(first, 'dayMonth')} – ${dayLabel(last, 'dayMonth')} ${last.slice(0, 4)}`
 })
 
+/** Events can be added: iCloud accepts the password and a calendar takes them. */
+const canWrite = computed(
+  () => !!status.value?.connected && !status.value.passwordRejected && !!list.value?.calendars.some((c) => c.writable),
+)
+
 const showsToday = computed(() => range.value.from <= currentDay.value && currentDay.value < range.value.to)
 
 function move(step: number) {
@@ -88,6 +95,27 @@ function move(step: number) {
 function openDay(day: string) {
   anchor.value = day
   mode.value = 'day'
+}
+
+/** A new event on the day in view: today if it's on screen, else the first day of the week or month. */
+function newEvent() {
+  let day = mode.value === 'month' ? startOfMonth(anchor.value) : range.value.from
+  if (mode.value === 'day') day = anchor.value
+  else if (showsToday.value) day = currentDay.value
+  editing.value = { uid: null, day }
+}
+
+function editEvent(uid: string) {
+  selected.value = null
+  editing.value = { uid }
+}
+
+/** Saved: show its day if it's not on screen, and the events as they are now. */
+async function onSaved(entry: Entry) {
+  editing.value = null
+  const day = entry.start.slice(0, 10)
+  if (day < range.value.from || day >= range.value.to) anchor.value = day
+  else await loadEvents().catch((e) => (loadError.value = errorMessage(e)))
 }
 
 let request = 0
@@ -166,10 +194,11 @@ watch([mode, anchor], () => {
   if (status.value?.connected) loadEvents().catch((e) => (loadError.value = errorMessage(e)))
 })
 
-/** ← → previous/next, T today, D/W/M the views; not while typing or with the details open. */
+/** ← → previous/next, T today, D/W/M the views, N new event; not while typing or with a dialog open. */
 function onKey(e: KeyboardEvent) {
-  if (e.altKey || e.ctrlKey || e.metaKey || selected.value || !list.value) return
+  if (e.altKey || e.ctrlKey || e.metaKey || selected.value || editing.value || !list.value) return
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+  if (e.target instanceof HTMLSelectElement) return
   const actions: Record<string, () => void> = {
     ArrowLeft: () => move(-1),
     ArrowRight: () => move(1),
@@ -177,6 +206,7 @@ function onKey(e: KeyboardEvent) {
     d: () => (mode.value = 'day'),
     w: () => (mode.value = 'week'),
     m: () => (mode.value = 'month'),
+    n: () => canWrite.value && newEvent(),
   }
   const action = actions[e.key]
   if (action) {
@@ -243,6 +273,16 @@ onBeforeUnmount(() => {
         </div>
         <h1 class="calendar__title" aria-live="polite">{{ title }}</h1>
         <div class="calendar__tools">
+          <button
+            type="button"
+            class="btn btn--primary calendar__new"
+            :disabled="!canWrite"
+            :title="canWrite ? 'New event (N)' : 'Nothing can be added to these calendars right now.'"
+            @click="newEvent"
+          >
+            <Icon name="plus" />
+            <span class="calendar__new-label">New event</span>
+          </button>
           <SegmentedControl v-model="mode" label="View" :options="MODES" />
           <button
             type="button"
@@ -336,7 +376,17 @@ onBeforeUnmount(() => {
       :event="selected"
       :calendar="list?.calendars.find((c) => c.id === selected?.calendarId)"
       :colors="colors"
+      :can-write="canWrite"
       @close="selected = null"
+      @edit="editEvent"
+    />
+
+    <EventEditor
+      :target="editing"
+      :calendars="list?.calendars ?? []"
+      :colors="colors"
+      @close="editing = null"
+      @saved="onSaved"
     />
   </div>
 </template>
@@ -382,6 +432,21 @@ onBeforeUnmount(() => {
 
   .calendar__tools {
     margin-left: auto;
+  }
+
+  /* Only the icon on phones, so navigation and tools still share a line. */
+  .calendar__new {
+    width: 40px;
+    padding: 0;
+  }
+
+  .calendar__new-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
 }
 

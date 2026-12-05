@@ -150,10 +150,15 @@ class CalendarFlowTests {
 		assertThat(status.path("syncError").isNull()).isTrue();
 
 		JsonNode week = read(WEEK, "a");
-		// Only "Work": the reminders list and the scheduling inbox hold no events.
-		assertThat(week.path("calendars").size()).isEqualTo(1);
-		assertThat(week.path("calendars").get(0).path("name").asString()).isEqualTo("Work");
-		assertThat(week.path("calendars").get(0).path("color").asString()).isEqualTo("#1badf8");
+		// Not the reminders list or the scheduling inbox: they hold no events. By name.
+		assertThat(week.path("calendars").size()).isEqualTo(2);
+		JsonNode holidays = week.path("calendars").get(0);
+		assertThat(holidays.path("name").asString()).isEqualTo("Holidays");
+		assertThat(holidays.path("writable").asBoolean()).isFalse();
+		JsonNode work = week.path("calendars").get(1);
+		assertThat(work.path("name").asString()).isEqualTo("Work");
+		assertThat(work.path("color").asString()).isEqualTo("#1badf8");
+		assertThat(work.path("writable").asBoolean()).isTrue();
 
 		// All-day first, then by start; the 21st is excluded, the 22nd moved.
 		assertThat(titles(week)).containsExactly("Weekend trip", "Standup", "Dentist", "Customer call", "Standup",
@@ -188,7 +193,7 @@ class CalendarFlowTests {
 		clock.set(LocalDateTime.of(2026, 10, 20, 0, 30));
 		JsonNode today = read("/api/events/today", "a");
 		assertThat(today.path("date").asString()).isEqualTo("2026-10-20");
-		assertThat(today.path("calendars").get(0).path("color").asString()).isEqualTo("#1badf8");
+		assertThat(today.path("calendars").get(1).path("color").asString()).isEqualTo("#1badf8");
 		assertThat(titles(today)).containsExactly("Dentist", "Customer call", "Standup");
 
 		clock.set(LocalDateTime.of(2026, 10, 24, 12, 0));

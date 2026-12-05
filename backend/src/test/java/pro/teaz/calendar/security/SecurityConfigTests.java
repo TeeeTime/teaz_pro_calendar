@@ -35,7 +35,25 @@ class SecurityConfigTests {
 	}
 
 	@Test
-	void onlyTheTileEndpointIsSharedCrossOrigin() throws Exception {
+	void otherAppsMayAddAndChangeEventsCrossOrigin() throws Exception {
+		for (String[] call : new String[][] {{"/api/entries/status", "GET"}, {"/api/entries", "POST"},
+				{"/api/entries/ABC-123", "PUT"}}) {
+			mvc.perform(options(call[0])
+					.header("Origin", "https://portal.teaz.pro")
+					.header("Access-Control-Request-Method", call[1])
+					.header("Access-Control-Request-Headers", "Authorization, Content-Type"))
+				.andExpect(status().isOk())
+				.andExpect(header().string("Access-Control-Allow-Origin", "https://portal.teaz.pro"));
+		}
+		mvc.perform(options("/api/entries")
+				.header("Origin", "https://evil.example")
+				.header("Access-Control-Request-Method", "POST"))
+			.andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+		mvc.perform(get("/api/entries/status")).andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	void onlyTheSharedEndpointsAreSharedCrossOrigin() throws Exception {
 		mvc.perform(options("/api/events/today")
 				.header("Origin", "https://portal.teaz.pro")
 				.header("Access-Control-Request-Method", "GET")

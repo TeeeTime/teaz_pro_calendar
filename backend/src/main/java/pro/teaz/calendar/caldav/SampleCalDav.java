@@ -8,29 +8,39 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * Made-up calendars for local dev, so the app works offline (like the mock
  * auth): two calendars around the current week, with overlapping meetings,
  * all-day and multi-day events, one across midnight and recurring ones with an
  * exception. Any Apple ID works; the password "wrong" is rejected, to try that
- * path. Nothing ever changes after the first sync.
+ * path. Events added or changed here are kept in memory until the backend
+ * restarts; then the next sync drops them again (the sync token names the
+ * run, so a restarted backend doesn't know it and compares everything).
  */
 class SampleCalDav implements CalDav {
 
 	static final String HOME = "sample:/calendars/";
 	private static final String WORK = HOME + "work/";
 	private static final String PRIVATE = HOME + "home/";
-	private static final String TOKEN = "sample-1";
+	// Shared with the account read-only: shown, but nothing can be added to it.
+	private static final String HOLIDAYS = HOME + "holidays/";
+	private static final String TOKEN_PREFIX = "sample:" + UUID.randomUUID() + ":";
 	private static final DateTimeFormatter DATE = DateTimeFormatter.BASIC_ISO_DATE;
 	private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("'T'HHmmss");
 
 	private final Clock clock;
 	private final ZoneId zone;
+	// Written events: calendar URL -> href -> resource, and the version each href was last written in.
+	private final Map<String, Map<String, Resource>> written = new HashMap<>();
+	private final Map<String, Integer> writtenIn = new HashMap<>();
+	private int version;
 
 	SampleCalDav(Clock clock, ZoneId zone) {
 		this.clock = clock;
@@ -45,24 +55,57 @@ class SampleCalDav implements CalDav {
 
 	@Override
 	public List<RemoteCalendar> calendars(Credentials credentials, String homeUrl) {
-		return List.of(new RemoteCalendar(WORK, "Work", "#f59e0b"), new RemoteCalendar(PRIVATE, "Home", "#10b981"));
+		return List.of(new RemoteCalendar(WORK, "Work", "#f59e0b", true),
+				new RemoteCalendar(PRIVATE, "Home", "#10b981", true),
+				new RemoteCalendar(HOLIDAYS, "Holidays", "#8b5cf6", false));
 	}
 
 	@Override
-	public Changes changes(Credentials credentials, String calendarUrl, String syncToken) {
-		if (syncToken != null) return new Changes(TOKEN, Map.of(), Set.of(), false);
+	public synchronized Changes changes(Credentials credentials, String calendarUrl, String syncToken) {
+		String token = TOKEN_PREFIX + version;
+		if (syncToken != null) {
+			if (!syncToken.startsWith(TOKEN_PREFIX)) throw new CalDavException.InvalidSyncToken();
+			int since = Integer.parseInt(syncToken.substring(TOKEN_PREFIX.length()));
+			Map<String, String> changed = new LinkedHashMap<>();
+			all(calendarUrl).forEach((href, resource) -> {
+				if (writtenIn.getOrDefault(href, 0) > since) changed.put(href, resource.etag());
+			});
+			return new Changes(token, changed, Set.of(), false);
+		}
 		Map<String, String> all = new LinkedHashMap<>();
-		resources(calendarUrl).keySet().forEach(href -> all.put(href, "\"1\""));
-		return new Changes(TOKEN, all, Set.of(), true);
+		all(calendarUrl).forEach((href, resource) -> all.put(href, resource.etag()));
+		return new Changes(token, all, Set.of(), true);
 	}
 
 	@Override
-	public List<Resource> fetch(Credentials credentials, String calendarUrl, Collection<String> hrefs) {
-		Map<String, String> resources = resources(calendarUrl);
-		return hrefs.stream()
-				.filter(resources::containsKey)
-				.map(href -> new Resource(href, "\"1\"", resources.get(href)))
-				.toList();
+	public synchronized List<Resource> fetch(Credentials credentials, String calendarUrl, Collection<String> hrefs) {
+		Map<String, Resource> all = all(calendarUrl);
+		return hrefs.stream().filter(all::containsKey).map(all::get).toList();
+	}
+
+	@Override
+	public synchronized String put(Credentials credentials, String calendarUrl, String href, String ics, String etag) {
+		if (!href.startsWith("/calendars/" + calendarUrl.substring(HOME.length()))) {
+			throw new CalDavException("The event is not in this calendar.");
+		}
+		if (HOLIDAYS.equals(calendarUrl)) throw new CalDavException("iCloud answered 403.");
+		Resource current = all(calendarUrl).get(href);
+		if (etag == null ? current != null : current == null || !etag.equals(current.etag())) {
+			throw new CalDavException.Conflict();
+		}
+		version++;
+		String newEtag = "\"w" + version + "\"";
+		written.computeIfAbsent(calendarUrl, url -> new LinkedHashMap<>()).put(href, new Resource(href, newEtag, ics));
+		writtenIn.put(href, version);
+		return newEtag;
+	}
+
+	/** The made-up events with what was written over them. */
+	private Map<String, Resource> all(String calendarUrl) {
+		Map<String, Resource> all = new LinkedHashMap<>();
+		resources(calendarUrl).forEach((href, ics) -> all.put(href, new Resource(href, "\"1\"", ics)));
+		all.putAll(written.getOrDefault(calendarUrl, Map.of()));
+		return all;
 	}
 
 	@Override
@@ -95,6 +138,8 @@ class SampleCalDav implements CalDav {
 			events.put("concert", timed("concert", "Concert", "Columbiahalle", monday.plusDays(5), "21:00", monday.plusDays(6), "01:30"));
 			events.put("trip", allDay("trip", "Weekend trip", monday.plusDays(5), monday.plusDays(7), null));
 			events.put("birthday", allDay("birthday", "Mom's birthday", monday.plusDays(2), monday.plusDays(3), "RRULE:FREQ=YEARLY"));
+		} else if (HOLIDAYS.equals(calendarUrl)) {
+			events.put("holiday", allDay("holiday", "Public holiday", monday.plusDays(14), monday.plusDays(15), null));
 		}
 		Map<String, String> byHref = new LinkedHashMap<>();
 		events.forEach((name, ics) -> byHref.put("/calendars/" + calendarUrl.substring(HOME.length()) + name + ".ics",

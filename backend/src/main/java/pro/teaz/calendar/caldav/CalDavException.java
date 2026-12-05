@@ -29,6 +29,13 @@ public class CalDavException extends RuntimeException {
 		}
 	}
 
+	/** 412 on a write: the resource changed (or appeared) in the meantime. */
+	public static class Conflict extends CalDavException {
+		public Conflict() {
+			super("This event was changed in iCloud in the meantime.");
+		}
+	}
+
 	/** The server no longer knows the sync token: fetch the whole calendar again. */
 	public static class InvalidSyncToken extends CalDavException {
 		public InvalidSyncToken() {

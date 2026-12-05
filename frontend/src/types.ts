@@ -18,6 +18,8 @@ export interface CalendarInfo {
   name: string
   /** #rrggbb as set in iCloud, or null */
   color: string | null
+  /** Events can be added to it (not a calendar shared read-only). */
+  writable: boolean
 }
 
 export interface CalendarEvent {
@@ -29,6 +31,35 @@ export interface CalendarEvent {
   /** Timed: 2026-10-23T09:30:00+02:00 (Berlin). All-day: the first day, 2026-10-23. */
   start: string
   /** Timed: like start. All-day: the day after the last one. */
+  end: string
+  /** iCalendar UID, the same for every occurrence; null if it has none. */
+  uid: string | null
+  /** Can be changed here: a single event (not recurring, not an invitation) in a writable calendar. */
+  editable: boolean
+}
+
+/** One event as /api/entries reads and writes it (see EntryController). */
+export interface Entry {
+  uid: string
+  calendarId: number
+  title: string
+  location: string | null
+  notes: string | null
+  allDay: boolean
+  /** Like CalendarEvent's. */
+  start: string
+  end: string
+  editable: boolean
+}
+
+/** What's sent to add or change an event. Times without offset are in Berlin; all-day end is exclusive. */
+export interface EntryInput {
+  calendarId: number | null
+  title: string
+  location: string | null
+  notes: string | null
+  allDay: boolean
+  start: string
   end: string
 }
 

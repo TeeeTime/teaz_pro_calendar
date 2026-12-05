@@ -46,7 +46,8 @@ class HttpCalDav implements CalDav {
 			<d:prop><c:calendar-home-set/></d:prop></d:propfind>""";
 	private static final String CALENDARS = """
 			<d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="http://apple.com/ns/ical/">\
-			<d:prop><d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/></d:prop>\
+			<d:prop><d:resourcetype/><d:displayname/><a:calendar-color/><c:supported-calendar-component-set/>\
+			<d:current-user-privilege-set/></d:prop>\
 			</d:propfind>""";
 
 	private final HttpClient http = HttpClient.newBuilder()
@@ -101,7 +102,8 @@ class HttpCalDav implements CalDav {
 			}
 			String name = response.text(DAV, "displayname");
 			calendars.add(new RemoteCalendar(status.uri().resolve(response.href()).toString(),
-					name == null ? "Calendar" : name, color(response.text(APPLE, "calendar-color"))));
+					name == null ? "Calendar" : name, color(response.text(APPLE, "calendar-color")),
+					writable(Multistatus.child(response.prop(), DAV, "current-user-privilege-set"))));
 		}
 		return calendars;
 	}
@@ -159,6 +161,19 @@ class HttpCalDav implements CalDav {
 	}
 
 	@Override
+	public String put(Credentials credentials, String calendarUrl, String href, String ics, String etag) {
+		URI target = URI.create(calendarUrl).resolve(href);
+		if (!target.getRawPath().startsWith(URI.create(calendarUrl).getRawPath())) {
+			throw new CalDavException("The event is not in this calendar.");
+		}
+		Map<String, String> headers = etag == null ? Map.of("If-None-Match", "*") : Map.of("If-Match", etag);
+		Raw raw = send(credentials, "PUT", target, null, ics, "text/calendar; charset=utf-8", headers);
+		if (raw.status() == 412) throw new CalDavException.Conflict();
+		if (raw.status() / 100 != 2) throw new CalDavException("iCloud answered " + raw.status() + ".");
+		return raw.etag();
+	}
+
+	@Override
 	public boolean sample() {
 		return false;
 	}
@@ -189,6 +204,20 @@ class HttpCalDav implements CalDav {
 		return path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
 	}
 
+	/**
+	 * Whether the privileges allow adding and changing events. Without the
+	 * property (a server that doesn't say), assume yes; iCloud always sends it.
+	 */
+	static boolean writable(Element privileges) {
+		if (privileges == null) return true;
+		for (Element privilege : Multistatus.children(privileges, DAV, "privilege")) {
+			for (String name : List.of("all", "write", "write-content", "bind")) {
+				if (Multistatus.child(privilege, DAV, name) != null) return true;
+			}
+		}
+		return false;
+	}
+
 	/** Apple's "#1BADF8FF" (with alpha) -> "#1badf8"; anything else unusable -> null. */
 	static String color(String value) {
 		if (value == null || !value.matches("#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?")) return null;
@@ -199,7 +228,8 @@ class HttpCalDav implements CalDav {
 		return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
 	}
 
-	private record Raw(URI uri, int status, String body) {
+	/** @param etag the response's ETag header, or null */
+	private record Raw(URI uri, int status, String body, String etag) {
 	}
 
 	private static Multistatus multistatus(Raw raw) {
@@ -207,8 +237,13 @@ class HttpCalDav implements CalDav {
 		return Multistatus.parse(raw.uri(), raw.body());
 	}
 
-	/** Sends the request, following redirects; 401, 429 and 5xx become exceptions. */
 	private Raw send(Credentials credentials, String method, URI uri, String depth, String body) {
+		return send(credentials, method, uri, depth, body, "application/xml; charset=utf-8", Map.of());
+	}
+
+	/** Sends the request, following redirects; 401, 429 and 5xx become exceptions. */
+	private Raw send(Credentials credentials, String method, URI uri, String depth, String body, String contentType,
+			Map<String, String> headers) {
 		String auth = "Basic " + Base64.getEncoder().encodeToString(
 				(credentials.appleId() + ":" + credentials.password()).getBytes(StandardCharsets.UTF_8));
 		URI target = uri;
@@ -218,9 +253,10 @@ class HttpCalDav implements CalDav {
 					.timeout(TIMEOUT)
 					.method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
 					.header("Authorization", auth)
-					.header("Content-Type", "application/xml; charset=utf-8")
+					.header("Content-Type", contentType)
 					.header("User-Agent", "Teaz Calendar");
 			if (depth != null) request.header("Depth", depth);
+			headers.forEach(request::header);
 			HttpResponse<String> response;
 			try {
 				response = http.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -240,7 +276,7 @@ class HttpCalDav implements CalDav {
 			}
 			if (status == 401) throw new CalDavException.Unauthorized();
 			if (status == 429 || status >= 500) throw new CalDavException.Unavailable(status);
-			return new Raw(target, status, response.body());
+			return new Raw(target, status, response.body(), response.headers().firstValue("ETag").orElse(null));
 		}
 	}
 

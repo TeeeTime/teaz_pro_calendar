@@ -6,9 +6,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Reading an iCloud account's calendars over CalDAV (RFC 4791, sync per
- * RFC 6578). Every call may throw {@link CalDavException}; most importantly
- * {@link CalDavException.Unauthorized} when Apple rejects the credentials.
+ * Reading and writing an iCloud account's calendars over CalDAV (RFC 4791,
+ * sync per RFC 6578). Every call may throw {@link CalDavException}; most
+ * importantly {@link CalDavException.Unauthorized} when Apple rejects the
+ * credentials.
  */
 public interface CalDav {
 
@@ -21,10 +22,11 @@ public interface CalDav {
 	}
 
 	/**
-	 * @param url   absolute, on the account's partition host
-	 * @param color {@code #rrggbb}, or null
+	 * @param url      absolute, on the account's partition host
+	 * @param color    {@code #rrggbb}, or null
+	 * @param writable the account may add and change events in it (not a calendar shared read-only)
 	 */
-	record RemoteCalendar(String url, String name, String color) {
+	record RemoteCalendar(String url, String name, String color, boolean writable) {
 	}
 
 	/**
@@ -57,6 +59,17 @@ public interface CalDav {
 
 	/** The resources with these hrefs; deleted ones in the meantime are missing from the result. */
 	List<Resource> fetch(Credentials credentials, String calendarUrl, Collection<String> hrefs);
+
+	/**
+	 * Writes one calendar object resource. With {@code etag} null it's created and
+	 * must not exist yet; otherwise it replaces exactly that version.
+	 * {@link CalDavException.Conflict} when the precondition fails (changed or
+	 * added in iCloud in the meantime).
+	 *
+	 * @param href absolute path of the resource, inside the calendar
+	 * @return the new ETag, or null if the server didn't send one (the next sync fetches it then)
+	 */
+	String put(Credentials credentials, String calendarUrl, String href, String ics, String etag);
 
 	/** Made-up calendars, no iCloud behind it (local dev). */
 	boolean sample();

@@ -225,7 +225,7 @@ public class CalendarSync {
 	}
 
 	/** The stored password, decrypted; one that can't be (key changed) counts as rejected. */
-	private Credentials credentials(Account account) {
+	Credentials credentials(Account account) {
 		try {
 			return new Credentials(account.appleId(), cipher.decrypt(account.userId(), account.password()));
 		} catch (IllegalStateException e) {
@@ -269,6 +269,11 @@ public class CalendarSync {
 		for (CalendarStore.RecurringObject object : store.recurring(userId)) {
 			store.replaceEvents(userId, object, parse(object.ics(), "object " + object.id(), window).occurrences());
 		}
+	}
+
+	/** Like a sync would parse it today. */
+	Occurrences.Parsed parse(String ics, String name) {
+		return parse(ics, name, window(clock.instant()));
 	}
 
 	/** An unreadable resource is kept without occurrences (and logged without its content). */

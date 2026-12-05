@@ -22,14 +22,17 @@ import com.sun.net.httpserver.HttpServer;
  * A small CalDAV server on localhost that answers like iCloud: Basic auth, a
  * redirect on the entry point, the principal and calendar home (absolute, as
  * on Apple's partition hosts), a calendar with events plus a reminders list
- * and the scheduling inbox that must be skipped, sync-collection with tokens
- * and calendar-multiget. One calendar, "Work", whose content tests change.
+ * and the scheduling inbox that must be skipped, sync-collection with tokens,
+ * calendar-multiget and PUT with If-Match / If-None-Match. Two calendars:
+ * "Work", whose content tests change, and "Holidays", shared read-only.
  */
 public class FakeICloud implements AutoCloseable {
 
 	public static final String APPLE_ID = "jordan@icloud.com";
 	public static final String HOME = "/p07/123/calendars/";
 	public static final String WORK = HOME + "work/";
+	public static final String HOLIDAYS = HOME + "holidays/";
+	private static final Set<String> CALENDARS = Set.of(WORK, HOLIDAYS);
 
 	private static final Pattern TOKEN = Pattern.compile("<d:sync-token>(.*?)</d:sync-token>");
 	private static final Pattern HREF = Pattern.compile("<d:href>(.*?)</d:href>");
@@ -47,6 +50,7 @@ public class FakeICloud implements AutoCloseable {
 	private int oldestToken;
 	private String password;
 	private Integer failNext;
+	private boolean sendEtag;
 	/** The hrefs of each calendar-multiget, to check that only changes are fetched. */
 	public final List<List<String>> fetched = new ArrayList<>();
 
@@ -69,6 +73,27 @@ public class FakeICloud implements AutoCloseable {
 		oldestToken = 0;
 		password = "abcd-efgh-ijkl-mnop";
 		failNext = null;
+		sendEtag = true;
+	}
+
+	/** Whether a PUT answers with the new ETag; iCloud doesn't always. */
+	public synchronized void sendEtagOnPut(boolean send) {
+		sendEtag = send;
+	}
+
+	/** The stored .ics of {@code work/<name>.ics}, or null. */
+	public synchronized String ics(String name) {
+		Stored stored = resources.get(name.startsWith("/") ? name : WORK + name + ".ics");
+		return stored == null ? null : stored.ics();
+	}
+
+	/** Every stored resource of "Work", by href. */
+	public synchronized Map<String, String> work() {
+		Map<String, String> work = new LinkedHashMap<>();
+		resources.forEach((href, stored) -> {
+			if (href.startsWith(WORK)) work.put(href, stored.ics());
+		});
+		return work;
 	}
 
 	public synchronized void setPassword(String password) {
@@ -81,7 +106,12 @@ public class FakeICloud implements AutoCloseable {
 
 	/** Adds or changes {@code work/<name>.ics}. */
 	public synchronized void put(String name, String... events) {
-		String href = WORK + name + ".ics";
+		putIn(WORK, name, events);
+	}
+
+	/** Adds or changes {@code <name>.ics} in a calendar. */
+	public synchronized void putIn(String calendar, String name, String... events) {
+		String href = calendar + name + ".ics";
 		version++;
 		resources.put(href, new Stored("\"etag-" + version + "\"", calendar(events)));
 		changes.add(new Change(version, href));
@@ -151,26 +181,54 @@ public class FakeICloud implements AutoCloseable {
 						response(HOME + "inbox/", "<d:resourcetype><d:collection/><c:schedule-inbox/></d:resourcetype>"),
 						response(WORK, "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
 								+ "<d:displayname>Work</d:displayname><a:calendar-color>#1BADF8FF</a:calendar-color>"
-								+ "<c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set>"),
+								+ "<c:supported-calendar-component-set><c:comp name=\"VEVENT\"/></c:supported-calendar-component-set>"
+								+ "<d:current-user-privilege-set><d:privilege><d:read/></d:privilege>"
+								+ "<d:privilege><d:write/></d:privilege></d:current-user-privilege-set>"),
+						response(HOLIDAYS, "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
+								+ "<d:displayname>Holidays</d:displayname>"
+								+ "<d:current-user-privilege-set><d:privilege><d:read/></d:privilege></d:current-user-privilege-set>"),
 						response(HOME + "reminders/", "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype>"
 								+ "<d:displayname>Reminders</d:displayname>"
 								+ "<c:supported-calendar-component-set><c:comp name=\"VTODO\"/></c:supported-calendar-component-set>")));
-			} else if (method.equals("REPORT") && path.equals(WORK) && body.contains("sync-collection")) {
-				syncCollection(exchange, body);
-			} else if (method.equals("REPORT") && path.equals(WORK) && body.contains("calendar-multiget")) {
+			} else if (method.equals("REPORT") && CALENDARS.contains(path) && body.contains("sync-collection")) {
+				syncCollection(exchange, path, body);
+			} else if (method.equals("REPORT") && CALENDARS.contains(path) && body.contains("calendar-multiget")) {
 				multiget(exchange, body);
+			} else if (method.equals("PUT") && path.startsWith(HOLIDAYS)) {
+				send(exchange, 403, "");
+			} else if (method.equals("PUT") && path.startsWith(WORK) && path.endsWith(".ics")) {
+				put(exchange, path, body);
 			} else {
 				send(exchange, 404, "");
 			}
 		}
 	}
 
-	private void syncCollection(HttpExchange exchange, String body) throws IOException {
+	private void put(HttpExchange exchange, String href, String body) throws IOException {
+		Stored current = resources.get(href);
+		String ifMatch = exchange.getRequestHeaders().getFirst("If-Match");
+		String ifNoneMatch = exchange.getRequestHeaders().getFirst("If-None-Match");
+		if (("*".equals(ifNoneMatch) && current != null)
+				|| (ifMatch != null && (current == null || !ifMatch.equals(current.etag())))) {
+			send(exchange, 412, "");
+			return;
+		}
+		version++;
+		Stored stored = new Stored("\"etag-" + version + "\"", body);
+		resources.put(href, stored);
+		changes.add(new Change(version, href));
+		if (sendEtag) exchange.getResponseHeaders().add("ETag", stored.etag());
+		send(exchange, current == null ? 201 : 204, "");
+	}
+
+	private void syncCollection(HttpExchange exchange, String calendar, String body) throws IOException {
 		Matcher matcher = TOKEN.matcher(body);
 		String token = matcher.find() ? matcher.group(1) : "";
 		List<String> entries = new ArrayList<>();
 		if (token.isEmpty()) {
-			resources.forEach((href, stored) -> entries.add(response(href, "<d:getetag>" + stored.etag() + "</d:getetag>")));
+			resources.forEach((href, stored) -> {
+				if (href.startsWith(calendar)) entries.add(response(href, "<d:getetag>" + stored.etag() + "</d:getetag>"));
+			});
 		} else {
 			int since = token.startsWith("v") ? Integer.parseInt(token.substring(1)) : -1;
 			if (since < oldestToken) {
@@ -178,7 +236,7 @@ public class FakeICloud implements AutoCloseable {
 				return;
 			}
 			Set<String> hrefs = new LinkedHashSet<>();
-			changes.stream().filter(c -> c.version() > since).forEach(c -> hrefs.add(c.href()));
+			changes.stream().filter(c -> c.version() > since && c.href().startsWith(calendar)).forEach(c -> hrefs.add(c.href()));
 			for (String href : hrefs) {
 				Stored stored = resources.get(href);
 				entries.add(stored == null

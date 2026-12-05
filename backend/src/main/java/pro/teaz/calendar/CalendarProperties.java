@@ -22,7 +22,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param refreshCooldown minimum time between two manual refreshes of one account
  * @param expandPast      recurring events are stored as occurrences from this long before today ...
  * @param expandFuture    ... to this long after today
- * @param cors            other Teaz apps allowed to read the tile endpoint from the browser
+ * @param cors            other Teaz apps allowed to use the tile and entries endpoints from the browser
  */
 @ConfigurationProperties("calendar")
 public record CalendarProperties(

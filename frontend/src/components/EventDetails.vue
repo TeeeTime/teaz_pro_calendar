@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import { Icon } from '@teeetime/teaz-pro-ui'
 import { eventStyle, type CalendarColors } from '@/colors'
 import { timeRange } from '@/dates'
 import type { CalendarEvent, CalendarInfo } from '@/types'
@@ -9,9 +10,11 @@ const props = defineProps<{
   event: CalendarEvent | null
   calendar: CalendarInfo | undefined
   colors: CalendarColors
+  /** Events can be written now (iCloud connected, password accepted). */
+  canWrite: boolean
 }>()
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; edit: [uid: string] }>()
 
 const dialog = ref<HTMLDialogElement | null>(null)
 
@@ -39,7 +42,23 @@ function onClick(e: MouseEvent) {
       <h2 id="details-title" class="details__title">{{ event.title }}</h2>
       <p class="details__line">{{ timeRange(event) }}</p>
       <p v-if="event.location" class="details__line">{{ event.location }}</p>
+      <p v-if="!event.editable" class="hint">
+        {{
+          calendar && !calendar.writable
+            ? 'This calendar is read-only.'
+            : 'Recurring events and invitations can only be changed in Apple Calendar.'
+        }}
+      </p>
       <form method="dialog" class="details__actions">
+        <button
+          v-if="event.editable && event.uid && canWrite"
+          type="button"
+          class="btn"
+          @click="emit('edit', event.uid)"
+        >
+          <Icon name="pencil" />
+          Edit
+        </button>
         <button type="submit" class="btn">Close</button>
       </form>
     </div>
@@ -90,9 +109,14 @@ function onClick(e: MouseEvent) {
   overflow-wrap: anywhere;
 }
 
+.details__body > .hint {
+  margin-top: 12px;
+}
+
 .details__actions {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
   margin-top: 20px;
 }
 </style>

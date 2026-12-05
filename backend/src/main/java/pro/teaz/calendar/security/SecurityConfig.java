@@ -19,8 +19,9 @@ import pro.teaz.calendar.CalendarProperties;
  * Production security: every request needs a valid Keycloak access token
  * (Bearer JWT) issued by the realm configured in application-prod.properties.
  * No role needed: every Teaz user may use Calendar. {@code /api/events/today}
- * is also readable cross-origin from the apps in
- * {@code calendar.cors.allowed-origins} (the Portal tile), with the same rules.
+ * (the Portal tile) and {@code /api/entries/**} (adding and changing events)
+ * are also usable cross-origin from the apps in
+ * {@code calendar.cors.allowed-origins}, with the same rules.
  */
 @Configuration
 @Profile("prod")
@@ -37,7 +38,7 @@ public class SecurityConfig {
 		return http.build();
 	}
 
-	/** Picked up by {@code .cors()} above. Only the tile endpoint is shared with other apps. */
+	/** Picked up by {@code .cors()} above. Only these endpoints are shared with other apps. */
 	@Bean
 	CorsConfigurationSource corsConfigurationSource(CalendarProperties properties) {
 		CorsConfiguration tile = new CorsConfiguration();
@@ -45,8 +46,14 @@ public class SecurityConfig {
 		tile.setAllowedMethods(List.of("GET"));
 		tile.setAllowedHeaders(List.of("Authorization"));
 
+		CorsConfiguration entries = new CorsConfiguration();
+		entries.setAllowedOrigins(properties.cors().allowedOrigins());
+		entries.setAllowedMethods(List.of("GET", "POST", "PUT"));
+		entries.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+
 		UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
 		source.registerCorsConfiguration("/api/events/today", tile);
+		source.registerCorsConfiguration("/api/entries/**", entries);
 		return source;
 	}
 }

@@ -7,6 +7,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -25,7 +26,17 @@ import pro.teaz.calendar.sync.Occurrences.Occurrence;
 @Repository
 public class CalendarStore {
 
-	public record StoredCalendar(long id, String url, String name, String color, String syncToken) {
+	/** @param writable the account may add and change events in it */
+	public record StoredCalendar(long id, String url, String name, String color, boolean writable, String syncToken) {
+	}
+
+	/**
+	 * One stored resource, for changing it.
+	 *
+	 * @param editable see {@link Ics#editable}
+	 */
+	record StoredObject(long calendarId, String calendarUrl, boolean calendarWritable, String href, String etag,
+			String ics, boolean recurring, boolean editable) {
 	}
 
 	record RecurringObject(long id, long calendarId, String ics) {
@@ -40,22 +51,37 @@ public class CalendarStore {
 	}
 
 	public List<StoredCalendar> calendars(String userId) {
-		return jdbc.sql("SELECT id, url, name, color, sync_token FROM calendar WHERE user_id = ? ORDER BY name, id")
+		return jdbc.sql("SELECT id, url, name, color, writable, sync_token FROM calendar WHERE user_id = ? ORDER BY name, id")
 				.param(userId)
 				.query((rs, i) -> new StoredCalendar(rs.getLong("id"), rs.getString("url"), rs.getString("name"),
-						rs.getString("color"), rs.getString("sync_token")))
+						rs.getString("color"), rs.getBoolean("writable"), rs.getString("sync_token")))
 				.list();
+	}
+
+	/** The user's resource with this UID; with several (the same event in two calendars), any one. */
+	Optional<StoredObject> objectByUid(String userId, String uid) {
+		return jdbc.sql("""
+				SELECT o.calendar_id, c.url, c.writable, o.href, o.etag, o.ics, o.recurring, o.editable
+				FROM calendar_object o JOIN calendar c ON c.id = o.calendar_id
+				WHERE c.user_id = ? AND o.uid = ? ORDER BY o.id""")
+				.params(userId, uid)
+				.query((rs, i) -> new StoredObject(rs.getLong("calendar_id"), rs.getString("url"),
+						rs.getBoolean("writable"), rs.getString("href"), rs.getString("etag"), rs.getString("ics"),
+						rs.getBoolean("recurring"), rs.getBoolean("editable")))
+				.list()
+				.stream()
+				.findFirst();
 	}
 
 	/** Adds the calendar or updates its name and color; its id either way. */
 	long saveCalendar(String userId, CalDav.RemoteCalendar calendar) {
-		int updated = jdbc.sql("UPDATE calendar SET name = ?, color = ? WHERE user_id = ? AND url = ?")
-				.params(calendar.name(), calendar.color(), userId, calendar.url())
+		int updated = jdbc.sql("UPDATE calendar SET name = ?, color = ?, writable = ? WHERE user_id = ? AND url = ?")
+				.params(calendar.name(), calendar.color(), calendar.writable(), userId, calendar.url())
 				.update();
 		if (updated == 0) {
 			KeyHolder key = new GeneratedKeyHolder();
-			jdbc.sql("INSERT INTO calendar (user_id, url, name, color) VALUES (?, ?, ?, ?)")
-					.params(userId, calendar.url(), calendar.name(), calendar.color())
+			jdbc.sql("INSERT INTO calendar (user_id, url, name, color, writable) VALUES (?, ?, ?, ?, ?)")
+					.params(userId, calendar.url(), calendar.name(), calendar.color(), calendar.writable())
 					.update(key, "id");
 			return key.getKey().longValue();
 		}
@@ -99,10 +125,10 @@ public class CalendarStore {
 		deleteObject(calendarId, resource.href());
 		KeyHolder key = new GeneratedKeyHolder();
 		jdbc.sql("""
-				INSERT INTO calendar_object (calendar_id, href, etag, uid, ics, recurring, synced_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?)""")
+				INSERT INTO calendar_object (calendar_id, href, etag, uid, ics, recurring, editable, synced_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)""")
 				.params(calendarId, resource.href(), resource.etag(), parsed.uid(), resource.ics(), parsed.recurring(),
-						utc(now))
+						Ics.editable(resource.ics(), parsed), utc(now))
 				.update(key, "id");
 		insertEvents(userId, calendarId, key.getKey().longValue(), parsed.occurrences());
 	}

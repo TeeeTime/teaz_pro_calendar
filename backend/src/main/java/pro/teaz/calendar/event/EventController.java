@@ -36,15 +36,21 @@ class EventController {
 
 	static final int MAX_DAYS = 100;
 
-	/** @param color {@code #rrggbb} as set in iCloud, or null */
-	record Calendar(long id, String name, String color) {
+	/**
+	 * @param color    {@code #rrggbb} as set in iCloud, or null
+	 * @param writable events can be added to it
+	 */
+	record Calendar(long id, String name, String color, boolean writable) {
 	}
 
 	/**
-	 * @param start {@code 2026-10-23T09:30:00+02:00}, or for all-day events the first day, {@code 2026-10-23}
-	 * @param end   likewise; for all-day events the day after the last one (exclusive)
+	 * @param start    {@code 2026-10-23T09:30:00+02:00}, or for all-day events the first day, {@code 2026-10-23}
+	 * @param end      likewise; for all-day events the day after the last one (exclusive)
+	 * @param uid      the event's iCalendar UID, the same for all occurrences; null if it has none
+	 * @param editable can be changed with {@code PUT /api/entries/{uid}}
 	 */
-	record Event(long id, long calendarId, String title, String location, boolean allDay, String start, String end) {
+	record Event(long id, long calendarId, String title, String location, boolean allDay, String start, String end,
+			String uid, boolean editable) {
 	}
 
 	/**
@@ -105,19 +111,19 @@ class EventController {
 		boolean syncing = sync.syncIfStale(user) || sync.syncing(user);
 		ZoneId zone = properties.timezone();
 		List<Calendar> calendars = store.calendars(user).stream()
-				.map(c -> new Calendar(c.id(), c.name(), c.color()))
+				.map(c -> new Calendar(c.id(), c.name(), c.color(), c.writable()))
 				.toList();
 		List<Event> list = events.between(user, from.atStartOfDay(zone).toInstant(), to.atStartOfDay(zone).toInstant())
 				.stream()
 				.map(e -> new Event(e.id(), e.calendarId(), e.title(), e.location(), e.allDay(),
-						format(e.start(), e.allDay(), zone), format(e.end(), e.allDay(), zone)))
+						format(e.start(), e.allDay(), zone), format(e.end(), e.allDay(), zone), e.uid(), e.editable()))
 				.toList();
 		Instant syncedAt = account.get().syncedAt();
 		return new EventList(true, syncedAt == null ? null : syncedAt.atZone(zone).toOffsetDateTime(),
 				syncing, calendars, list);
 	}
 
-	private static String format(Instant instant, boolean allDay, ZoneId zone) {
+	static String format(Instant instant, boolean allDay, ZoneId zone) {
 		return allDay ? LocalDate.ofInstant(instant, zone).toString() : DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(instant.atZone(zone));
 	}
 }
