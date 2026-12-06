@@ -2,6 +2,20 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8">
+    <script>
+      // The Teaz color scheme before the first paint, from the cookie every app shares: see teaz_pro_ui's useTheme.ts.
+      ;(function () {
+        var m = document.cookie.match(/(?:^|; )teaz-theme=(light|dark|dark-blue)(?:;|$)/)
+        var t = m && m[1]
+        try {
+          t = t || localStorage.getItem('teaz-theme')
+        } catch (e) {}
+        if (t !== 'light' && t !== 'dark' && t !== 'dark-blue') {
+          t = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        }
+        document.documentElement.setAttribute('data-theme', t)
+      })()
+    </script>
     <link rel="icon" href="/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <link rel="preconnect" href="https://fonts.googleapis.com">
